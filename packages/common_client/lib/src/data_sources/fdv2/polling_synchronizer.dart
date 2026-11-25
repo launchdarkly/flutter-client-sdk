@@ -26,6 +26,9 @@ Timer _defaultTimerFactory(Duration duration, void Function() callback) =>
 /// Each emission carries whatever the underlying poll returned, including
 /// transient interrupted statuses. The orchestrator decides how to react.
 final class FDv2PollingSynchronizer implements Synchronizer {
+  /// Consecutive successful polls that meet the reset threshold.
+  static const int _resetThresholdPolls = 2;
+
   final PollFunction _poll;
   final SelectorGetter _selectorGetter;
   final Duration _interval;
@@ -42,6 +45,7 @@ final class FDv2PollingSynchronizer implements Synchronizer {
   // before doing work.
   final Completer<void> _stoppedSignal = Completer<void>();
   DateTime? _lastFreshness;
+  int _consecutiveSuccessfulPolls = 0;
 
   FDv2PollingSynchronizer({
     required PollFunction poll,
@@ -100,6 +104,7 @@ final class FDv2PollingSynchronizer implements Synchronizer {
       // already converts errors to StatusResult. A throw here means
       // someone wired a non-conforming function; treat defensively.
       _logger.error('Poll function threw unexpectedly: ${err.runtimeType}');
+      _consecutiveSuccessfulPolls = 0;
       if (!_stoppedSignal.isCompleted) {
         _controller.add(FDv2SourceResults.interrupted(
             message: 'Polling source raised error unexpectedly'));
@@ -114,7 +119,20 @@ final class FDv2PollingSynchronizer implements Synchronizer {
       _lastFreshness = result.freshness;
     }
 
-    _controller.add(result);
+    var emitted = result;
+    switch (result) {
+      case ChangeSetResult():
+        _consecutiveSuccessfulPolls += 1;
+        if (_consecutiveSuccessfulPolls == _resetThresholdPolls) {
+          emitted = result.copyWith(resetThresholdMet: true);
+        }
+      case StatusResult(state: SourceState.interrupted):
+        _consecutiveSuccessfulPolls = 0;
+      case StatusResult():
+        break;
+    }
+
+    _controller.add(emitted);
     _scheduleNext();
   }
 

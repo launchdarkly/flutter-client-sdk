@@ -49,11 +49,13 @@ SynchronizerSlot _slot(int index, List<RecordingSynchronizer> created,
 
 SourceManager _manager(
     {List<InitializerFactory> initializers = const [],
-    List<SynchronizerSlot> slots = const []}) {
+    List<SynchronizerSlot> slots = const [],
+    DateTime Function()? now}) {
   return SourceManager(
     initializerFactories: initializers,
     synchronizerSlots: slots,
     selectorGetter: () => Selector.empty,
+    now: now ?? () => DateTime(1),
   );
 }
 
@@ -109,28 +111,114 @@ void main() {
     expect(created.last.slotIndex, 0, reason: 'cycling wraps to the start');
   });
 
-  test('a blocked slot is skipped', () {
+  test('a parked slot is skipped until its unpark time', () {
+    var now = DateTime(1);
+    final created = <RecordingSynchronizer>[];
+    final manager =
+        _manager(slots: [_slot(0, created), _slot(1, created)], now: () => now);
+
+    manager.nextAvailableSynchronizer();
+    // Park the first slot for one minute.
+    manager.parkCurrentSynchronizer(now.add(const Duration(minutes: 1)));
+    manager.nextAvailableSynchronizer();
+    manager.nextAvailableSynchronizer();
+    // Only the second slot is selected while the first is parked.
+    expect(created.map((s) => s.slotIndex), equals([0, 1, 1]));
+
+    // The unpark time arrives.
+    now = now.add(const Duration(minutes: 1));
+    manager.nextAvailableSynchronizer();
+    // The first slot is selected again.
+    expect(created.last.slotIndex, 0);
+  });
+
+  test('no slot is selected while every slot is parked', () {
+    final now = DateTime(1);
+    final created = <RecordingSynchronizer>[];
+    final manager =
+        _manager(slots: [_slot(0, created), _slot(1, created)], now: () => now);
+
+    manager.nextAvailableSynchronizer();
+    // Park the first slot for two minutes.
+    manager.parkCurrentSynchronizer(now.add(const Duration(minutes: 2)));
+    manager.nextAvailableSynchronizer();
+    // Park the second slot for one minute.
+    manager.parkCurrentSynchronizer(now.add(const Duration(minutes: 1)));
+
+    // No slot can be selected.
+    expect(manager.nextAvailableSynchronizer(), isNull);
+    // The second slot unparks first.
+    expect(manager.earliestUnparkTime, now.add(const Duration(minutes: 1)));
+  });
+
+  test('each slot keeps its own park count until it is reset', () {
     final created = <RecordingSynchronizer>[];
     final manager = _manager(slots: [_slot(0, created), _slot(1, created)]);
 
     manager.nextAvailableSynchronizer();
-    manager.blockCurrentSynchronizer();
-    expect(manager.availableSynchronizerCount, 1);
-
+    // The count of the first slot grows with each failure.
+    expect(manager.incrementCurrentSynchronizerParkCount(), 1);
+    expect(manager.incrementCurrentSynchronizerParkCount(), 2);
     manager.nextAvailableSynchronizer();
-    expect(created.last.slotIndex, 1);
+    // The second slot has its own count.
+    expect(manager.incrementCurrentSynchronizerParkCount(), 1);
     manager.nextAvailableSynchronizer();
-    expect(created.last.slotIndex, 1,
-        reason: 'only the unblocked slot remains in rotation');
+    // The first slot keeps its count in a new instance.
+    expect(manager.incrementCurrentSynchronizerParkCount(), 3);
+    manager.resetCurrentSynchronizerParkCount();
+    // After a reset, the count starts over.
+    expect(manager.incrementCurrentSynchronizerParkCount(), 1);
   });
 
-  test('all slots blocked yields null', () {
+  test('a parked slot is not a more-preferred synchronizer', () {
     final created = <RecordingSynchronizer>[];
-    final manager = _manager(slots: [_slot(0, created)]);
+    final manager = _manager(slots: [_slot(0, created), _slot(1, created)]);
 
     manager.nextAvailableSynchronizer();
-    manager.blockCurrentSynchronizer();
-    expect(manager.nextAvailableSynchronizer(), isNull);
+    manager.nextAvailableSynchronizer();
+    // The first slot is eligible while the second runs.
+    expect(manager.hasMorePreferredAvailableSynchronizer, isTrue);
+
+    manager.nextAvailableSynchronizer();
+    // Park the first slot past the end of the test.
+    manager.parkCurrentSynchronizer(DateTime(2));
+    manager.nextAvailableSynchronizer();
+    // The first slot is parked while the second runs.
+    expect(manager.hasMorePreferredAvailableSynchronizer, isFalse);
+  });
+
+  test('a parked slot is not another synchronizer to switch to', () {
+    final created = <RecordingSynchronizer>[];
+    final manager = _manager(slots: [_slot(0, created), _slot(1, created)]);
+
+    manager.nextAvailableSynchronizer();
+    // The second slot is eligible while the first runs.
+    expect(manager.hasOtherAvailableSynchronizer, isTrue);
+
+    manager.nextAvailableSynchronizer();
+    // Park the second slot past the end of the test.
+    manager.parkCurrentSynchronizer(DateTime(2));
+    manager.nextAvailableSynchronizer();
+    // The second slot is parked while the first runs.
+    expect(manager.hasOtherAvailableSynchronizer, isFalse);
+  });
+
+  test('a slot whose factory throws stays current so it can be parked', () {
+    final created = <RecordingSynchronizer>[];
+    final manager = _manager(slots: [
+      SynchronizerSlot(
+          factory: SynchronizerFactory(
+              create: (_) => throw StateError('cannot build'))),
+      _slot(1, created),
+    ]);
+
+    // The first factory throws.
+    expect(manager.nextAvailableSynchronizer, throwsStateError);
+    // Park the slot that failed to build.
+    manager.parkCurrentSynchronizer(DateTime(2));
+    manager.nextAvailableSynchronizer();
+    // The next selection skips the parked slot.
+    expect(created.single.slotIndex, 1);
   });
 
   test('resetSynchronizerIndex returns rotation to the first slot', () {

@@ -34,6 +34,11 @@ import 'source_result.dart';
 /// Legacy `ping` events are routed to the injected [PingHandler] (which
 /// performs a one-shot poll) and the result is forwarded to the stream.
 ///
+/// A connection that stays healthy for 60 seconds after its first change set
+/// meets the reset threshold. The source then emits a change set of type
+/// [PayloadType.none] with `resetThresholdMet: true`. An interrupted result
+/// or a new connection restarts the measurement.
+///
 /// The FDv1 fallback directive is detected from three places: the
 /// `x-ld-fd-fallback` header on a successful connection's response, the
 /// same header on any error response ([SseHttpError], recoverable or not),
@@ -55,6 +60,9 @@ import 'source_result.dart';
 /// streaming source and constructing a fresh one, not by reconnecting
 /// an existing one.
 final class FDv2StreamingBase {
+  /// How long a stream must stay healthy to meet the reset threshold.
+  static const Duration _resetThreshold = Duration(seconds: 60);
+
   final SSEClient _sseClient;
   final PingHandler _pingHandler;
   final DateTime Function() _now;
@@ -67,6 +75,10 @@ final class FDv2StreamingBase {
   String? _environmentId;
   bool _pingInFlight = false;
   bool _pingPending = false;
+
+  /// Fires when the current connection meets the reset threshold. Null until
+  /// the connection emits its first change set.
+  Timer? _resetTimer;
 
   /// Set when a successful connection's response carried the FDv1 fallback
   /// directive. The directive is emitted with the next change set, so the
@@ -155,6 +167,7 @@ final class FDv2StreamingBase {
   }
 
   void _tearDownConnection() {
+    _cancelResetTimer();
     _sseSubscription?.cancel();
     _sseSubscription = null;
     // Best-effort close. The SSE client may already be closed if it
@@ -180,6 +193,8 @@ final class FDv2StreamingBase {
     // against this regardless of whether the server respects the
     // protocol's "re-send server-intent on resume" semantic.
     _resetHandler();
+    // The new connection has not emitted a change set yet.
+    _cancelResetTimer();
 
     final headers = event.headers;
     if (headers == null) return;
@@ -419,6 +434,27 @@ final class FDv2StreamingBase {
   void _emit(FDv2SourceResult result) {
     if (_stoppedSignal.isCompleted) return;
     if (_controller.isClosed) return;
+    switch (result) {
+      case ChangeSetResult():
+        _resetTimer ??= Timer(_resetThreshold, _reportResetThresholdMet);
+      case StatusResult(state: SourceState.interrupted):
+        _cancelResetTimer();
+      case StatusResult():
+        break;
+    }
     _controller.add(result);
+  }
+
+  void _cancelResetTimer() {
+    _resetTimer?.cancel();
+    _resetTimer = null;
+  }
+
+  void _reportResetThresholdMet() {
+    _emit(const ChangeSetResult(
+      changeSet: ChangeSet(type: PayloadType.none, updates: {}),
+      persist: false,
+      resetThresholdMet: true,
+    ));
   }
 }

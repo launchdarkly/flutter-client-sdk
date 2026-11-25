@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:launchdarkly_dart_common/launchdarkly_dart_common.dart'
     show LDLogger;
@@ -6,7 +7,6 @@ import 'package:launchdarkly_dart_common/launchdarkly_dart_common.dart'
 import '../data_source.dart';
 import '../data_source_status.dart';
 import '../data_source_status_manager.dart';
-import 'conditions.dart';
 import 'entry_factories.dart';
 import 'payload.dart';
 import 'selector.dart';
@@ -18,16 +18,35 @@ import 'source_result.dart';
 /// across data source instances (mode switches, reconnects).
 typedef SelectorUpdater = void Function(Selector selector);
 
+/// Default time a synchronizer may remain interrupted before the
+/// orchestrator falls back to the next available synchronizer.
+const Duration defaultFallbackTimeout = Duration(seconds: 120);
+
+/// Default time a non-primary synchronizer runs before the orchestrator
+/// attempts to recover back to the primary synchronizer.
+const Duration defaultRecoveryTimeout = Duration(seconds: 300);
+
+/// A clock that starts at the current time and then advances monotonically,
+/// so changes to the device clock do not move it.
+DateTime Function() _monotonicClock() {
+  final start = DateTime.now();
+  final stopwatch = Stopwatch()..start();
+  return () => start.add(stopwatch.elapsed);
+}
+
 /// Outcome of running a single synchronizer instance, directing what the
 /// synchronizer loop does next.
 enum _SynchronizerOutcome {
   /// Move to the next available synchronizer.
   advance,
 
+  /// Wait the failover delay, then move to the next available synchronizer.
+  parked,
+
   /// Re-create the current synchronizer (goodbye or restart request).
   recycle,
 
-  /// Reset to the primary synchronizer (recovery condition fired).
+  /// Move to the most-preferred available synchronizer (recovery).
   recover,
 
   /// Stop the orchestration loop entirely.
@@ -60,7 +79,18 @@ enum _DirectiveAction {
 /// [DataSourceStatusManager], matching the FDv1 streaming source's
 /// behavior of not failing an in-flight identify for recoverable errors.
 final class FDv2DataSourceOrchestrator implements DataSource {
-  final SourceManager _sourceManager;
+  /// Base of the park delay that follows an unexpected failure.
+  static const Duration _parkInitialDelay = Duration(minutes: 5);
+
+  /// Maximum of the park delay.
+  static const Duration _parkMaxDelay = Duration(hours: 1);
+
+  /// Base of the failover delay that follows a park.
+  static const Duration _failoverDelay = Duration(seconds: 1);
+
+  late final SourceManager _sourceManager;
+  final DateTime Function() _now;
+  final math.Random _random;
   final List<InitializerFactory> _initializerFactories;
   final List<SynchronizerSlot> _synchronizerSlots;
   final SelectorUpdater _selectorUpdater;
@@ -86,9 +116,8 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   /// honor a fallback directive's retry TTL.
   Duration? _pendingRetryDelay;
 
-  /// Completes when [stop] is called so a long interruptible wait (e.g. a
-  /// fallback retry delay) wakes promptly on shutdown.
-  final Completer<void> _stopCompleter = Completer<void>();
+  /// Ends each wait in progress early. [stop] completes them.
+  final Set<Completer<void>> _waitCompleters = {};
 
   /// True when the only sources are cache initializers (no synchronizers).
   /// Such a system must still reach a usable state on a cache miss, so an
@@ -110,6 +139,8 @@ final class FDv2DataSourceOrchestrator implements DataSource {
     Duration fallbackTimeout = defaultFallbackTimeout,
     Duration recoveryTimeout = defaultRecoveryTimeout,
     Duration recycleDelay = const Duration(seconds: 1),
+    DateTime Function()? now,
+    math.Random? random,
   })  : _initializerFactories = initializerFactories,
         _synchronizerSlots = synchronizerSlots,
         _selectorUpdater = selectorUpdater,
@@ -121,11 +152,15 @@ final class FDv2DataSourceOrchestrator implements DataSource {
         _cacheOnlyDataSystem = initializerFactories.isNotEmpty &&
             initializerFactories.every((f) => f.isCache) &&
             synchronizerSlots.isEmpty,
-        _sourceManager = SourceManager(
-          initializerFactories: initializerFactories,
-          synchronizerSlots: synchronizerSlots,
-          selectorGetter: selectorGetter,
-        );
+        _now = now ?? _monotonicClock(),
+        _random = random ?? math.Random() {
+    _sourceManager = SourceManager(
+      initializerFactories: initializerFactories,
+      synchronizerSlots: synchronizerSlots,
+      selectorGetter: selectorGetter,
+      now: _now,
+    );
+  }
 
   @override
   Stream<DataSourceEvent> get events => _controller.stream;
@@ -143,7 +178,7 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   void stop() {
     if (_closed) return;
     _closed = true;
-    if (!_stopCompleter.isCompleted) _stopCompleter.complete();
+    _endWaits();
     _sourceManager.close();
     // Wake the active synchronizer run so it can observe the closed
     // state.
@@ -157,7 +192,18 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   void restart() {
     if (_closed) return;
     _logger.debug('Restart requested; recycling the active synchronizer.');
-    _resolveCurrentOutcome?.call(_SynchronizerOutcome.recycle);
+    if (_resolveCurrentOutcome case final resolve?) {
+      resolve(_SynchronizerOutcome.recycle);
+      // The run sees the outcome when its wait ends.
+      _endWaits();
+    }
+  }
+
+  /// Ends every wait in progress.
+  void _endWaits() {
+    for (final completer in _waitCompleters) {
+      if (!completer.isCompleted) completer.complete();
+    }
   }
 
   Future<void> _run() async {
@@ -258,10 +304,58 @@ final class FDv2DataSourceOrchestrator implements DataSource {
     resolve(_SynchronizerOutcome.recycle);
   }
 
-  /// Waits [d], returning early if the orchestrator is stopped so a long
-  /// fallback-retry delay does not pin the run open past shutdown.
-  Future<void> _delay(Duration d) =>
-      Future.any([Future<void>.delayed(d), _stopCompleter.future]);
+  /// Waits [d], or until [stop] is called.
+  Future<void> _delay(Duration d) async {
+    final completer = Completer<void>();
+    _waitCompleters.add(completer);
+    final timer = Timer(d, completer.complete);
+    await completer.future;
+    timer.cancel();
+    _waitCompleters.remove(completer);
+  }
+
+  /// Waits for [future] to complete, until [time], or until [stop] is called.
+  /// Returns true if [future] completed. A null [time] never ends the wait.
+  Future<bool> _awaitUntil(Future<Object?> future, DateTime? time) async {
+    final completer = Completer<void>();
+    _waitCompleters.add(completer);
+    final timer = time == null
+        ? null
+        : Timer(time.difference(_now()), completer.complete);
+    final completed = await Future.any([
+      // The caller reads an error from the future itself.
+      future.then((_) => true, onError: (Object _) => true),
+      completer.future.then((_) => false),
+    ]);
+    timer?.cancel();
+    _waitCompleters.remove(completer);
+    return completed;
+  }
+
+  /// Subtracts a random jitter of up to half of [delay].
+  Duration _jittered(Duration delay) {
+    final half = delay.inMilliseconds ~/ 2;
+    return Duration(
+        milliseconds: half + _random.nextInt(delay.inMilliseconds - half));
+  }
+
+  /// The park delay after [parkCount] unexpected failures, including this one.
+  Duration _parkDelay(int parkCount) {
+    // The cap is reached long before 2^10, and a larger exponent can overflow.
+    final exponent = math.min(parkCount - 1, 10);
+    final delay = _parkInitialDelay * (1 << exponent);
+    return _jittered(delay < _parkMaxDelay ? delay : _parkMaxDelay);
+  }
+
+  /// Parks the current synchronizer after an unexpected failure.
+  void _parkCurrentSynchronizer(String? error) {
+    final delay =
+        _parkDelay(_sourceManager.incrementCurrentSynchronizerParkCount());
+    _sourceManager.parkCurrentSynchronizer(_now().add(delay));
+    _logger.warn('A synchronizer is backing off for ${delay.inSeconds}s after '
+        'an unexpected error (${error ?? 'unknown error'}); it will be '
+        'retried.');
+  }
 
   Future<void> _runInitializers() async {
     var errorDuringInit = false;
@@ -369,12 +463,19 @@ final class FDv2DataSourceOrchestrator implements DataSource {
           await _delay(delay);
           if (_closed) return;
         }
-        synchronizer = _sourceManager.recreateCurrentSynchronizer();
+        try {
+          synchronizer = _sourceManager.recreateCurrentSynchronizer();
+        } catch (err) {
+          _parkSynchronizerThatFailedToBuild(err);
+          await _delay(_jittered(_failoverDelay));
+          synchronizer = await _startNextSynchronizer();
+        }
       } else {
-        synchronizer = _sourceManager.nextAvailableSynchronizer();
+        synchronizer = await _startNextSynchronizer();
       }
 
       if (synchronizer == null) {
+        if (_closed) return;
         if (!_emittedPayload) {
           _halt('All FDv2 data sources exhausted without receiving data');
         } else if (_synchronizerSlots.isNotEmpty) {
@@ -388,6 +489,8 @@ final class FDv2DataSourceOrchestrator implements DataSource {
       switch (outcome) {
         case _SynchronizerOutcome.advance:
           break;
+        case _SynchronizerOutcome.parked:
+          await _delay(_jittered(_failoverDelay));
         case _SynchronizerOutcome.recycle:
           recycleCurrent = true;
         case _SynchronizerOutcome.recover:
@@ -398,24 +501,58 @@ final class FDv2DataSourceOrchestrator implements DataSource {
     }
   }
 
+  /// Starts the next eligible synchronizer. While every synchronizer is
+  /// parked, waits for the earliest unpark time. Returns null if the
+  /// orchestrator stops, or if no synchronizer can start.
+  Future<Synchronizer?> _startNextSynchronizer() async {
+    while (!_closed) {
+      final Synchronizer? synchronizer;
+      try {
+        synchronizer = _sourceManager.nextAvailableSynchronizer();
+      } catch (err) {
+        _parkSynchronizerThatFailedToBuild(err);
+        await _delay(_jittered(_failoverDelay));
+        continue;
+      }
+      if (synchronizer != null) return synchronizer;
+
+      final unparkTime = _sourceManager.earliestUnparkTime;
+      // Nothing is parked, so no synchronizer can start again.
+      if (unparkTime == null) return null;
+      final wait = unparkTime.difference(_now());
+      _logger.warn('All synchronizers are backing off; the next attempt is '
+          'in ${wait.inSeconds}s.');
+      await _delay(wait);
+      // Start the most-preferred synchronizer that is no longer parked.
+      _sourceManager.resetSynchronizerIndex();
+    }
+    return null;
+  }
+
+  /// Reports and parks the synchronizer that failed to build.
+  void _parkSynchronizerThatFailedToBuild(Object err) {
+    _logger.error('Failed to build a synchronizer: ${err.runtimeType}');
+    _statusManager.setErrorByKind(
+        ErrorKind.unknown, 'Failed to build a synchronizer');
+    _parkCurrentSynchronizer(err.runtimeType.toString());
+  }
+
   /// Runs a single synchronizer instance until something decides its
   /// outcome.
   ///
-  /// Consumption is subscription-driven: one listener on the
-  /// synchronizer's results, one on the merged condition stream, and a
-  /// resolve hook for [restart] and [stop]. Nothing is attached
-  /// per-result, so a healthy synchronizer that streams change sets
-  /// indefinitely holds constant memory. (Racing long-lived futures per
-  /// result would attach an irremovable listener to them each
-  /// iteration; future listeners are only released on completion.)
+  /// Each pass waits for the next result or the next deadline, whichever
+  /// comes first. Every wait uses new futures, so nothing builds up on a
+  /// long-lived future while a healthy synchronizer streams change sets.
   Future<_SynchronizerOutcome> _runSynchronizer(
       Synchronizer synchronizer) async {
-    final conditions = getConditions(
-      availableSynchronizerCount: _sourceManager.availableSynchronizerCount,
-      isPrimary: _sourceManager.isPrimarySynchronizer,
-      fallbackTimeout: _fallbackTimeout,
-      recoveryTimeout: _recoveryTimeout,
-    );
+    // Fallback and recovery apply only if another synchronizer can run.
+    final canFallBack = _sourceManager.availableSynchronizerCount > 1;
+    final canRecover = canFallBack && !_sourceManager.isPrimarySynchronizer;
+    final recoveryTime = canRecover ? _now().add(_recoveryTimeout) : null;
+    DateTime? fallbackTime;
+    // True once the run has seen the deadline pass.
+    var recoveryMet = false;
+    var fallbackMet = false;
 
     final outcome = Completer<_SynchronizerOutcome>();
     void resolve(_SynchronizerOutcome decision) {
@@ -426,101 +563,153 @@ final class FDv2DataSourceOrchestrator implements DataSource {
 
     _resolveCurrentOutcome = resolve;
 
-    final conditionSubscription = conditions.events.listen((type) {
-      switch (type) {
-        case ConditionType.fallback:
+    final results = StreamIterator(synchronizer.results);
+    // The next result, or null if the run has not asked for one.
+    Future<bool>? next;
+    try {
+      while (!outcome.isCompleted) {
+        next ??= results.moveNext();
+        // Wait for a result or for the next deadline not yet passed.
+        final wakeTime = _earliest([
+          if (!recoveryMet) recoveryTime,
+          if (!fallbackMet) fallbackTime,
+          _sourceManager.earliestUnparkTime,
+        ]);
+        if (await _awaitUntil(next, wakeTime)) {
+          final hasResult = await next;
+          // The pending result has arrived.
+          next = null;
+          if (outcome.isCompleted) break;
+          if (!hasResult) {
+            // The stream ended by itself, so park the synchronizer.
+            const message = 'Synchronizer stream ended unexpectedly';
+            _statusManager.setErrorByKind(ErrorKind.unknown, message);
+            _parkCurrentSynchronizer(message);
+            return _SynchronizerOutcome.parked;
+          }
+          final result = results.current;
+
+          switch (result) {
+            case ChangeSetResult():
+              if (result.resetThresholdMet) {
+                _sourceManager.resetCurrentSynchronizerParkCount();
+              }
+              // The synchronizer is healthy, so it need not fall back.
+              fallbackTime = null;
+              fallbackMet = false;
+              _emitPayload(result);
+              // The first synchronizer change set -- of any type, with or
+              // without a selector -- completes initialization.
+              _emitInitialized();
+            case StatusResult():
+              switch (result.state) {
+                case SourceState.interrupted:
+                  _logger.warn('Synchronizer interrupted: '
+                      '${result.message ?? 'unknown error'}');
+                  // The fallback timeout runs from the first interruption.
+                  if (canFallBack) {
+                    fallbackTime ??= _now().add(_fallbackTimeout);
+                  }
+                  _reportTransientError(result);
+                case SourceState.terminalError:
+                  _logger.warn('Synchronizer terminal error: '
+                      '${result.message ?? 'unknown error'}');
+                  _reportTransientError(result);
+                  switch (_processDirective(result)) {
+                    case _DirectiveAction.engageFdv1Fallback:
+                      return _SynchronizerOutcome.advance;
+                    case _DirectiveAction.deferRetry:
+                      _scheduleFallbackRetry(result.fdv1FallbackTtl, resolve);
+                      continue;
+                    case _DirectiveAction.none:
+                      _parkCurrentSynchronizer(result.message);
+                      return _SynchronizerOutcome.parked;
+                  }
+                case SourceState.shutdown:
+                  // The synchronizer shut down by itself, so park it.
+                  final message =
+                      result.message ?? 'Synchronizer shut down unexpectedly';
+                  _statusManager.setErrorByKind(ErrorKind.unknown, message);
+                  _parkCurrentSynchronizer(message);
+                  return _SynchronizerOutcome.parked;
+                case SourceState.goodbye:
+                  _logger.info('Server requested disconnect (goodbye); '
+                      're-establishing the synchronizer.');
+                  return _SynchronizerOutcome.recycle;
+              }
+          }
+
+          switch (_processDirective(result)) {
+            case _DirectiveAction.engageFdv1Fallback:
+              // The change set that carried the directive was applied above.
+              return _SynchronizerOutcome.advance;
+            case _DirectiveAction.deferRetry:
+              _scheduleFallbackRetry(result.fdv1FallbackTtl, resolve);
+              continue;
+            case _DirectiveAction.none:
+              break;
+          }
+        }
+        if (outcome.isCompleted) break;
+
+        // Check every deadline against the current time.
+        final now = _now();
+        _sourceManager.unparkExpiredSynchronizers();
+        final recoveryJustMet =
+            !recoveryMet && recoveryTime != null && !now.isBefore(recoveryTime);
+        final fallbackJustMet =
+            !fallbackMet && fallbackTime != null && !now.isBefore(fallbackTime);
+        recoveryMet = recoveryMet || recoveryJustMet;
+        fallbackMet = fallbackMet || fallbackJustMet;
+
+        // Recovery takes precedence over fallback.
+        if (recoveryMet &&
+            _sourceManager.hasMorePreferredAvailableSynchronizer) {
+          _logger.info('Recovery condition fired; returning to the primary '
+              'synchronizer.');
+          return _SynchronizerOutcome.recover;
+        }
+        if (fallbackMet && _sourceManager.hasOtherAvailableSynchronizer) {
           _logger.warn('Fallback condition fired; moving to the next '
               'synchronizer.');
-          resolve(_SynchronizerOutcome.advance);
-        case ConditionType.recovery:
-          _logger.info('Recovery condition fired; returning to the '
-              'primary synchronizer.');
-          resolve(_SynchronizerOutcome.recover);
+          return _SynchronizerOutcome.advance;
+        }
+
+        // Keep running this synchronizer.
+        if (fallbackJustMet) {
+          _logger.info('Fallback condition met, but no other synchronizer is '
+              'available; continuing with this one.');
+        }
+        if (recoveryJustMet) {
+          _logger.info('Recovery condition met, but no more-preferred '
+              'synchronizer is available; continuing with this one.');
+        }
       }
-    });
-
-    final resultSubscription = synchronizer.results.listen((result) {
-      if (outcome.isCompleted || _closed) return;
-
-      conditions.inform(result);
-
-      switch (result) {
-        case ChangeSetResult():
-          _emitPayload(result);
-          // The first synchronizer change set -- of any type, with or
-          // without a selector -- completes initialization.
-          _emitInitialized();
-        case StatusResult():
-          switch (result.state) {
-            case SourceState.interrupted:
-              _logger.warn('Synchronizer interrupted: '
-                  '${result.message ?? 'unknown error'}');
-              _reportTransientError(result);
-            case SourceState.terminalError:
-              _logger.warn('Synchronizer terminal error: '
-                  '${result.message ?? 'unknown error'}');
-              _reportTransientError(result);
-              switch (_processDirective(result)) {
-                case _DirectiveAction.engageFdv1Fallback:
-                  resolve(_SynchronizerOutcome.advance);
-                case _DirectiveAction.deferRetry:
-                  _scheduleFallbackRetry(result.fdv1FallbackTtl, resolve);
-                case _DirectiveAction.none:
-                  _sourceManager.blockCurrentSynchronizer();
-                  resolve(_SynchronizerOutcome.advance);
-              }
-              return;
-            case SourceState.shutdown:
-              // A synchronizer that shuts itself down before the system
-              // has reached a usable state would otherwise leave a
-              // pending identify with nothing to resolve it. Emit a
-              // shutdown status so identify fails rather than hangs,
-              // mirroring the source-exhaustion path. (No shipped source
-              // reaches here while the system is still live, but a future
-              // synchronizer could.)
-              if (!_emittedPayload) {
-                _halt('FDv2 synchronizer shut down without delivering data');
-              }
-              resolve(_SynchronizerOutcome.stop);
-              return;
-            case SourceState.goodbye:
-              _logger.info('Server requested disconnect (goodbye); '
-                  're-establishing the synchronizer.');
-              resolve(_SynchronizerOutcome.recycle);
-              return;
-          }
-      }
-
-      switch (_processDirective(result)) {
-        case _DirectiveAction.engageFdv1Fallback:
-          // A change set carrying the directive (e.g. a successful stream
-          // that delivered its basis then asked us to fall back) has been
-          // applied above; now advance to the fallback tier.
-          resolve(_SynchronizerOutcome.advance);
-        case _DirectiveAction.deferRetry:
-          _scheduleFallbackRetry(result.fdv1FallbackTtl, resolve);
-        case _DirectiveAction.none:
-          break;
-      }
-    }, onDone: () {
-      if (outcome.isCompleted || _closed) return;
-      // The stream ended without a directive. Terminal paths emit a
-      // final result first, which is handled above, so this indicates
-      // the source shut itself down unexpectedly. Re-establish it.
-      _logger.warn('Synchronizer stream ended unexpectedly; '
-          're-establishing.');
-      resolve(_SynchronizerOutcome.recycle);
-    });
-
-    try {
       final decision = await outcome.future;
       return _closed ? _SynchronizerOutcome.stop : decision;
+    } catch (err) {
+      if (_closed) return _SynchronizerOutcome.stop;
+      // An error while running the synchronizer parks it.
+      _logger.error('Error running a synchronizer: ${err.runtimeType}');
+      _statusManager.setErrorByKind(
+          ErrorKind.unknown, 'Error running a synchronizer');
+      _parkCurrentSynchronizer(err.runtimeType.toString());
+      return _SynchronizerOutcome.parked;
     } finally {
       _resolveCurrentOutcome = null;
-      conditions.close();
-      await conditionSubscription.cancel();
-      await resultSubscription.cancel();
+      unawaited(results.cancel());
       synchronizer.close();
     }
+  }
+
+  /// The earliest of [times] that is not null, or null if every one is null.
+  static DateTime? _earliest(Iterable<DateTime?> times) {
+    DateTime? earliest;
+    for (final time in times) {
+      if (time != null && (earliest == null || time.isBefore(earliest))) {
+        earliest = time;
+      }
+    }
+    return earliest;
   }
 }

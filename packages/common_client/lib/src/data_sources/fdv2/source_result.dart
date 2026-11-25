@@ -43,20 +43,37 @@ final class ChangeSetResult extends FDv2SourceResult {
   /// Whether the data should be persisted to the cache.
   final bool persist;
 
+  /// True if the source met its reset threshold at the time of this result.
+  /// The orchestrator then resets the park count of the source.
+  final bool resetThresholdMet;
+
   const ChangeSetResult({
     required this.changeSet,
     required this.persist,
     this.environmentId,
     this.freshness,
+    this.resetThresholdMet = false,
     super.fdv1Fallback,
     super.fdv1FallbackTtl,
   });
+
+  /// Returns a copy of this result with the given fields replaced.
+  ChangeSetResult copyWith({bool? resetThresholdMet}) => ChangeSetResult(
+        changeSet: changeSet,
+        persist: persist,
+        environmentId: environmentId,
+        freshness: freshness,
+        resetThresholdMet: resetThresholdMet ?? this.resetThresholdMet,
+        fdv1Fallback: fdv1Fallback,
+        fdv1FallbackTtl: fdv1FallbackTtl,
+      );
 
   @override
   String toString() => 'ChangeSetResult(type: ${changeSet.type}, '
       'updates: ${changeSet.updates.length}, '
       'hasSelector: ${changeSet.selector.isNotEmpty}, '
-      'persist: $persist, fdv1Fallback: $fdv1Fallback)';
+      'persist: $persist, resetThresholdMet: $resetThresholdMet, '
+      'fdv1Fallback: $fdv1Fallback)';
 }
 
 /// A non-data status was received.

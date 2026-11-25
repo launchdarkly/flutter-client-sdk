@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:launchdarkly_common_client/src/data_sources/data_source.dart';
-import 'package:launchdarkly_common_client/src/data_sources/data_source_status.dart';
 import 'package:launchdarkly_common_client/src/data_sources/data_source_status_manager.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/entry_factories.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/flag_eval_mapper.dart';
@@ -92,6 +92,7 @@ ChangeSetResult changeSet({
 final class Harness {
   final List<DataSourceEvent> events = [];
   final List<Selector> selectorUpdates = [];
+  final DataSourceStatusManager statusManager = DataSourceStatusManager();
   Selector selector = Selector.empty;
   late final FDv2DataSourceOrchestrator orchestrator;
   late final StreamSubscription<DataSourceEvent> subscription;
@@ -101,6 +102,7 @@ final class Harness {
     required List<SynchronizerSlot> synchronizerSlots,
     Duration fallbackTimeout = const Duration(seconds: 120),
     Duration recoveryTimeout = const Duration(seconds: 300),
+    DateTime Function()? now,
   }) {
     orchestrator = FDv2DataSourceOrchestrator(
       initializerFactories: initializerFactories,
@@ -110,11 +112,12 @@ final class Harness {
         selector = updated;
         selectorUpdates.add(updated);
       },
-      statusManager: DataSourceStatusManager(),
+      statusManager: statusManager,
       logger: LDLogger(level: LDLogLevel.none),
       fallbackTimeout: fallbackTimeout,
       recoveryTimeout: recoveryTimeout,
       recycleDelay: Duration.zero,
+      now: now,
     );
     subscription = orchestrator.events.listen(events.add);
   }
@@ -437,35 +440,6 @@ void main() {
     harness.orchestrator.stop();
   });
 
-  test('terminal error blocks the synchronizer and advances to the next',
-      () async {
-    final firstTier = <FakeSynchronizer>[];
-    final secondTier = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [],
-      synchronizerSlots: [
-        synchronizerSlot(firstTier),
-        synchronizerSlot(secondTier),
-      ],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    firstTier.single.controller
-        .add(FDv2SourceResults.terminalError(message: 'denied'));
-    await harness.pump();
-
-    expect(secondTier, hasLength(1));
-    secondTier.single.controller
-        .add(changeSet(selector: const Selector(state: 's', version: 1)));
-    await harness.pump();
-
-    expect(harness.events.whereType<PayloadEvent>(), hasLength(1));
-
-    harness.orchestrator.stop();
-  });
-
   test(
       'a synchronizer stuck on interrupted falls back after the timeout '
       'instead of retrying the same source forever', () async {
@@ -544,32 +518,6 @@ void main() {
 
     expect(synchronizers, hasLength(2));
     expect(synchronizers.first.closed, isTrue);
-
-    harness.orchestrator.stop();
-  });
-
-  test(
-      'halts with a shutdown status when every source is exhausted without '
-      'data', () async {
-    final synchronizers = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [
-        initializerFactory(FDv2SourceResults.interrupted(message: 'down')),
-      ],
-      synchronizerSlots: [synchronizerSlot(synchronizers)],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    synchronizers.single.controller
-        .add(FDv2SourceResults.terminalError(message: 'denied'));
-    await harness.pump();
-
-    final statuses = harness.events.whereType<StatusEvent>().toList();
-    expect(statuses, hasLength(1));
-    expect(statuses.single.shutdown, isTrue);
-    expect(statuses.single.kind, ErrorKind.unknown);
 
     harness.orchestrator.stop();
   });
@@ -754,77 +702,6 @@ void main() {
     harness.orchestrator.stop();
   });
 
-  test('an unexpectedly ended synchronizer stream is recycled', () async {
-    final synchronizers = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [],
-      synchronizerSlots: [synchronizerSlot(synchronizers)],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    // The stream ends with no terminal directive -- the source stopped on
-    // its own. The orchestrator recreates the same slot.
-    await synchronizers.single.controller.close();
-    await harness.pump();
-
-    expect(synchronizers, hasLength(2),
-        reason: 'an unexpected stream end recreates the same synchronizer');
-    expect(synchronizers.first.closed, isTrue);
-
-    harness.orchestrator.stop();
-  });
-
-  test(
-      'a synchronizer that shuts down before delivering data halts with a '
-      'shutdown status', () async {
-    final synchronizers = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [],
-      synchronizerSlots: [synchronizerSlot(synchronizers)],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    synchronizers.single.controller
-        .add(FDv2SourceResults.shutdown(message: 'gone'));
-    await harness.pump();
-
-    final shutdowns =
-        harness.events.whereType<StatusEvent>().where((e) => e.shutdown);
-    expect(shutdowns, hasLength(1),
-        reason: 'a no-data shutdown must surface a shutdown status so a '
-            'pending identify fails instead of hanging');
-
-    harness.orchestrator.stop();
-  });
-
-  test('a synchronizer shutdown after data does not halt the system', () async {
-    final synchronizers = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [],
-      synchronizerSlots: [synchronizerSlot(synchronizers)],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    synchronizers.single.controller
-        .add(changeSet(selector: const Selector(state: 's', version: 1)));
-    synchronizers.single.controller
-        .add(FDv2SourceResults.shutdown(message: 'gone'));
-    await harness.pump();
-
-    expect(harness.events.whereType<PayloadEvent>(), hasLength(1));
-    expect(harness.events.whereType<StatusEvent>().where((e) => e.shutdown),
-        isEmpty,
-        reason: 'data was already delivered, so a shutdown is not a halt');
-
-    harness.orchestrator.stop();
-  });
-
   test('an initializer error suppresses the cache-only empty payload',
       () async {
     final harness = Harness(
@@ -919,4 +796,410 @@ void main() {
     orchestrator.stop();
     await subscription.cancel();
   });
+
+  group('synchronizer parking', () {
+    final terminalError = FDv2SourceResults.terminalError(message: 'denied');
+
+    test(
+        'a terminal error starts the next synchronizer after the failover '
+        'delay', () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second]);
+
+        first.single.controller.add(terminalError);
+        // Wait for just under the shortest failover delay.
+        async.elapse(const Duration(milliseconds: 499));
+        // The next synchronizer has not started yet.
+        expect(second, isEmpty);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(milliseconds: 501));
+        // The next synchronizer has started.
+        expect(second, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('a parked synchronizer starts again when its park ends', () {
+      fakeAsync((async) {
+        final synchronizers = <FakeSynchronizer>[];
+        final harness = startHarness(async, [synchronizers]);
+
+        synchronizers.single.controller.add(terminalError);
+        // Wait for just under the shortest park delay.
+        async.elapse(const Duration(milliseconds: 149999));
+        // The synchronizer has not started again.
+        expect(synchronizers, hasLength(1));
+        // Wait out the longest park delay.
+        async.elapse(const Duration(milliseconds: 150001));
+        // The synchronizer has started again.
+        expect(synchronizers, hasLength(2));
+        // The data system did not shut down, so a pending identify waits.
+        expect(harness.events.whereType<StatusEvent>(), isEmpty);
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('the park delay doubles with each failure, up to one hour', () {
+      fakeAsync((async) {
+        final synchronizers = <FakeSynchronizer>[];
+        final harness = startHarness(async, [synchronizers]);
+
+        // The longest park delay after each consecutive failure.
+        for (final minutes in const [5, 10, 20, 40, 60, 60]) {
+          final longest = Duration(minutes: minutes);
+          final shortest = longest ~/ 2;
+          final count = synchronizers.length;
+          synchronizers.last.controller.add(terminalError);
+          async.elapse(shortest - const Duration(milliseconds: 1));
+          // The synchronizer has not started again before the shortest delay.
+          expect(synchronizers, hasLength(count));
+          async.elapse(longest - shortest + const Duration(milliseconds: 1));
+          // The synchronizer has started again by the longest delay.
+          expect(synchronizers, hasLength(count + 1));
+        }
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('meeting the reset threshold returns the park delay to its base', () {
+      fakeAsync((async) {
+        final synchronizers = <FakeSynchronizer>[];
+        final harness = startHarness(async, [synchronizers]);
+
+        synchronizers.last.controller.add(terminalError);
+        // Wait out the first park, which is at most 5 minutes.
+        async.elapse(const Duration(minutes: 5));
+        synchronizers.last.controller.add(terminalError);
+        // Wait out the second park, which is at most 10 minutes.
+        async.elapse(const Duration(minutes: 10));
+        // The third instance meets its reset threshold.
+        synchronizers.last.controller
+            .add(changeSet().copyWith(resetThresholdMet: true));
+        synchronizers.last.controller.add(terminalError);
+        // Without the reset, this park would last at least 10 minutes.
+        async.elapse(const Duration(minutes: 5));
+
+        // The park after the reset lasted at most the base delay.
+        expect(synchronizers, hasLength(4));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('a synchronizer that shuts down by itself is parked', () {
+      fakeAsync((async) {
+        final synchronizers = <FakeSynchronizer>[];
+        final harness = startHarness(async, [synchronizers]);
+
+        synchronizers.single.controller
+            .add(FDv2SourceResults.shutdown(message: 'gone'));
+        async.flushMicrotasks();
+        // The failure is reported as an error.
+        expect(harness.statusManager.status.lastError, isNotNull);
+        // The data system did not shut down, so a pending identify waits.
+        expect(harness.events.whereType<StatusEvent>(), isEmpty);
+        // Wait out the longest park delay.
+        async.elapse(const Duration(minutes: 5));
+        // The synchronizer has started again.
+        expect(synchronizers, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('a synchronizer whose stream ends by itself is parked', () {
+      fakeAsync((async) {
+        final synchronizers = <FakeSynchronizer>[];
+        final harness = startHarness(async, [synchronizers]);
+
+        unawaited(synchronizers.single.controller.close());
+        // Wait for just under the shortest park delay.
+        async.elapse(const Duration(milliseconds: 149999));
+        // The synchronizer has not started again.
+        expect(synchronizers, hasLength(1));
+        // Wait out the longest park delay.
+        async.elapse(const Duration(milliseconds: 150001));
+        // The synchronizer has started again.
+        expect(synchronizers, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('a synchronizer that fails to build is parked', () {
+      fakeAsync((async) {
+        final second = <FakeSynchronizer>[];
+        final harness = Harness(
+          initializerFactories: [],
+          synchronizerSlots: [
+            SynchronizerSlot(
+                factory: SynchronizerFactory(
+                    create: (_) => throw StateError('cannot build'))),
+            synchronizerSlot(second),
+          ],
+          now: () => DateTime(1).add(async.elapsed),
+        );
+        harness.orchestrator.start();
+        async.flushMicrotasks();
+
+        // The failure is reported as an error.
+        expect(harness.statusManager.status.lastError, isNotNull);
+        // The data system did not shut down, so a pending identify waits.
+        expect(harness.events.whereType<StatusEvent>(), isEmpty);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(seconds: 1));
+        // The next synchronizer has started.
+        expect(second, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('while every synchronizer is parked, none starts until a park ends',
+        () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second]);
+
+        first.single.controller.add(terminalError);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(seconds: 1));
+        second.single.controller.add(terminalError);
+        // Wait for just under the shortest park delay of the first one.
+        async.elapse(const Duration(milliseconds: 148999));
+        // Neither synchronizer has started again.
+        expect(first.length + second.length, 2);
+        // Wait out the longest park delay of the second one.
+        async.elapse(const Duration(milliseconds: 152001));
+        // One synchronizer has started again.
+        expect(first.length + second.length, 3);
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('after a park, the synchronizer after the parked one starts', () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final third = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second, third]);
+
+        first.single.controller
+            .add(FDv2SourceResults.interrupted(message: 'down'));
+        // Wait out the fallback timeout.
+        async.elapse(const Duration(seconds: 120));
+        // The fallback moved to the second synchronizer.
+        expect(second, hasLength(1));
+        second.single.controller.add(terminalError);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(seconds: 1));
+        // The third synchronizer started, not the first.
+        expect(third, hasLength(1));
+        expect(first, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('stopping ends the wait while every synchronizer is parked', () {
+      fakeAsync((async) {
+        final synchronizers = <FakeSynchronizer>[];
+        final harness = startHarness(async, [synchronizers]);
+
+        synchronizers.single.controller.add(terminalError);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(seconds: 1));
+        harness.orchestrator.stop();
+        // Wait out the longest park delay.
+        async.elapse(const Duration(minutes: 5));
+
+        // No synchronizer starts after the stop.
+        expect(synchronizers, hasLength(1));
+      });
+    });
+  });
+
+  group('fallback and recovery', () {
+    final interrupted = FDv2SourceResults.interrupted(message: 'down');
+    final terminalError = FDv2SourceResults.terminalError(message: 'denied');
+
+    test('a change set during an interruption restarts the fallback timeout',
+        () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second]);
+
+        first.single.controller.add(interrupted);
+        async.elapse(const Duration(seconds: 100));
+        first.single.controller.add(changeSet());
+        first.single.controller.add(interrupted);
+        async.elapse(const Duration(seconds: 100));
+        // The fallback timeout runs from the second interruption.
+        expect(second, isEmpty);
+        async.elapse(const Duration(seconds: 20));
+        // The fallback timeout has passed since the second interruption.
+        expect(second, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('a repeated interruption does not extend the fallback timeout', () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second]);
+
+        first.single.controller.add(interrupted);
+        async.elapse(const Duration(seconds: 60));
+        first.single.controller.add(interrupted);
+        async.elapse(const Duration(seconds: 60));
+
+        // The fallback timeout runs from the first interruption.
+        expect(second, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('the primary synchronizer does not recover', () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second]);
+
+        first.single.controller.add(changeSet());
+        // Run past the recovery timeout.
+        async.elapse(const Duration(minutes: 10));
+
+        // The first instance of the primary synchronizer is still running.
+        expect(first, hasLength(1));
+        expect(first.single.closed, isFalse);
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test(
+        'a fallback with no other eligible synchronizer waits for one to '
+        'unpark', () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second],
+            recoveryTimeout: const Duration(hours: 1));
+
+        first.single.controller.add(terminalError);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(seconds: 1));
+        second.single.controller.add(interrupted);
+        // Wait past the fallback timeout, while the first is still parked.
+        async.elapse(const Duration(seconds: 148));
+        // The second synchronizer keeps running.
+        expect(second, hasLength(1));
+        expect(second.single.closed, isFalse);
+        // Wait out the longest park delay of the first synchronizer.
+        async.elapse(const Duration(seconds: 151));
+        // The fallback moved to the first synchronizer when its park ended.
+        expect(first, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('a change set after the fallback timeout cancels the fallback', () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second],
+            recoveryTimeout: const Duration(hours: 1));
+
+        first.single.controller.add(terminalError);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(seconds: 1));
+        second.single.controller.add(interrupted);
+        // Wait past the fallback timeout, while the first is still parked.
+        async.elapse(const Duration(seconds: 148));
+        second.single.controller.add(changeSet());
+        // Wait out the longest park delay of the first synchronizer.
+        async.elapse(const Duration(seconds: 151));
+
+        // The healthy second synchronizer keeps running.
+        expect(second.single.closed, isFalse);
+        expect(first, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('recovery waits for the preferred synchronizer to unpark', () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second],
+            recoveryTimeout: const Duration(minutes: 1));
+
+        first.single.controller.add(terminalError);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(seconds: 1));
+        second.single.controller.add(changeSet());
+        // Wait past the recovery timeout, while the first is still parked.
+        async.elapse(const Duration(seconds: 148));
+        // The second synchronizer keeps running.
+        expect(second.single.closed, isFalse);
+        expect(first, hasLength(1));
+        // Wait out the longest park delay of the first synchronizer.
+        async.elapse(const Duration(seconds: 151));
+        // Recovery moved to the first synchronizer when its park ended.
+        expect(first, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('an unpark does not stop a healthy synchronizer', () {
+      fakeAsync((async) {
+        final first = <FakeSynchronizer>[];
+        final second = <FakeSynchronizer>[];
+        final harness = startHarness(async, [first, second],
+            recoveryTimeout: const Duration(hours: 1));
+
+        first.single.controller.add(terminalError);
+        // Wait out the longest failover delay.
+        async.elapse(const Duration(seconds: 1));
+        second.single.controller.add(changeSet());
+        // Wait out the longest park delay of the first synchronizer.
+        async.elapse(const Duration(minutes: 5));
+
+        // The second synchronizer keeps running.
+        expect(second.single.closed, isFalse);
+        expect(first, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+  });
+}
+
+/// Starts an orchestrator on the fake clock of [async], with one slot for
+/// each list of created synchronizers.
+Harness startHarness(FakeAsync async, List<List<FakeSynchronizer>> slots,
+    {Duration recoveryTimeout = const Duration(seconds: 300)}) {
+  final harness = Harness(
+    initializerFactories: [],
+    synchronizerSlots: [for (final created in slots) synchronizerSlot(created)],
+    recoveryTimeout: recoveryTimeout,
+    now: () => DateTime(1).add(async.elapsed),
+  );
+  harness.orchestrator.start();
+  async.flushMicrotasks();
+  return harness;
 }

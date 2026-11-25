@@ -3,11 +3,11 @@ import 'source.dart';
 
 /// State of a synchronizer slot.
 enum SynchronizerSlotState {
-  /// Can be selected for use.
+  /// Can be selected for use, unless it is parked.
   available,
 
-  /// Cannot be selected (terminal error, or an FDv1 fallback slot that has
-  /// not been activated).
+  /// Cannot be selected. The FDv1 fallback slot is blocked until the server
+  /// directs fallback, and the other slots are blocked while it is engaged.
   blocked,
 }
 
@@ -21,6 +21,12 @@ final class SynchronizerSlot {
 
   SynchronizerSlotState state;
 
+  /// Unexpected failures since the synchronizer last met its reset threshold.
+  int parkCount = 0;
+
+  /// When the slot stops being parked, or null if it is not parked.
+  DateTime? unparkTime;
+
   SynchronizerSlot({
     required this.factory,
     this.isFdv1Fallback = false,
@@ -29,6 +35,17 @@ final class SynchronizerSlot {
             (isFdv1Fallback
                 ? SynchronizerSlotState.blocked
                 : SynchronizerSlotState.available);
+
+  /// True if the slot is available and not parked.
+  bool get isEligible =>
+      state == SynchronizerSlotState.available && unparkTime == null;
+
+  /// Stops parking the slot if its unpark time has arrived.
+  void unparkIfExpired(DateTime now) {
+    if (unparkTime case final time? when !now.isBefore(time)) {
+      unparkTime = null;
+    }
+  }
 }
 
 /// Manages the state of initializers and synchronizers, tracks which
@@ -44,14 +61,19 @@ final class SynchronizerSlot {
 ///   from an activation ([nextAvailableSynchronizer] or
 ///   [recreateCurrentSynchronizer]) until the next cursor mutation
 ///   ([resetSynchronizerIndex] or [engageFdv1Fallback]), the cursor
-///   identifies the running synchronizer's slot. [isPrimarySynchronizer]
-///   and [blockCurrentSynchronizer] read the cursor and are only
-///   meaningful inside that window. After mutating the cursor, activate
-///   a new synchronizer before consulting either of them.
+///   identifies the running synchronizer's slot. The members that act on
+///   the current synchronizer, such as [isPrimarySynchronizer] and
+///   [parkCurrentSynchronizer], read the cursor and are only meaningful
+///   inside that window. After mutating the cursor, activate a new
+///   synchronizer before consulting any of them.
+/// - A synchronizer can be selected when its slot is available and not
+///   parked. [unparkExpiredSynchronizers] ends each park whose unpark time
+///   has passed.
 final class SourceManager {
   final List<InitializerFactory> _initializerFactories;
   final List<SynchronizerSlot> _synchronizerSlots;
   final SelectorGetter _selectorGetter;
+  final DateTime Function() _now;
 
   Initializer? _activeInitializer;
   Synchronizer? _activeSynchronizer;
@@ -63,9 +85,11 @@ final class SourceManager {
     required List<InitializerFactory> initializerFactories,
     required List<SynchronizerSlot> synchronizerSlots,
     required SelectorGetter selectorGetter,
+    required DateTime Function() now,
   })  : _initializerFactories = initializerFactories,
         _synchronizerSlots = synchronizerSlots,
-        _selectorGetter = selectorGetter;
+        _selectorGetter = selectorGetter,
+        _now = now;
 
   bool get isShutdown => _shutdown;
 
@@ -78,6 +102,14 @@ final class SourceManager {
 
   int _firstAvailableIndex() => _synchronizerSlots
       .indexWhere((slot) => slot.state == SynchronizerSlotState.available);
+
+  /// Stops parking every synchronizer whose unpark time has arrived.
+  void unparkExpiredSynchronizers() {
+    final now = _now();
+    for (final slot in _synchronizerSlots) {
+      slot.unparkIfExpired(now);
+    }
+  }
 
   /// Get the next initializer and set it as the active source. Closes the
   /// previous active source. Returns null when all initializers are
@@ -99,13 +131,15 @@ final class SourceManager {
     return initializer;
   }
 
-  /// Get the next available (non-blocked) synchronizer and set it as the
-  /// active source, scanning forward from the current position and
-  /// wrapping around. Closes the previous active source. Returns null
-  /// when no synchronizer is available.
+  /// Get the next eligible synchronizer and set it as the active source,
+  /// scanning forward from the current position and wrapping around. Closes
+  /// the previous active source. Returns null when no synchronizer is
+  /// eligible. If the factory throws, the cursor still identifies its slot,
+  /// so the caller can park it.
   Synchronizer? nextAvailableSynchronizer() {
     if (_shutdown || _synchronizerSlots.isEmpty) return null;
 
+    unparkExpiredSynchronizers();
     var visited = 0;
     while (visited < _synchronizerSlots.length) {
       _synchronizerIndex += 1;
@@ -114,7 +148,7 @@ final class SourceManager {
       }
 
       final candidate = _synchronizerSlots[_synchronizerIndex];
-      if (candidate.state == SynchronizerSlotState.available) {
+      if (candidate.isEligible) {
         _closeActiveSource();
         final synchronizer = candidate.factory.create(_selectorGetter);
         _activeSynchronizer = synchronizer;
@@ -147,16 +181,18 @@ final class SourceManager {
     return synchronizer;
   }
 
-  /// Mark the active synchronizer's slot as blocked (e.g. after a
-  /// terminal error). Reads the scan cursor, so it must only be called
-  /// while the cursor identifies the active slot (see the class
-  /// contract).
-  void blockCurrentSynchronizer() {
-    if (_synchronizerIndex >= 0 &&
-        _synchronizerIndex < _synchronizerSlots.length) {
-      _synchronizerSlots[_synchronizerIndex].state =
-          SynchronizerSlotState.blocked;
-    }
+  SynchronizerSlot get _currentSlot => _synchronizerSlots[_synchronizerIndex];
+
+  /// Counts an unexpected failure of the current synchronizer, and returns
+  /// its park count including this failure.
+  int incrementCurrentSynchronizerParkCount() => ++_currentSlot.parkCount;
+
+  void resetCurrentSynchronizerParkCount() {
+    _currentSlot.parkCount = 0;
+  }
+
+  void parkCurrentSynchronizer(DateTime unparkTime) {
+    _currentSlot.unparkTime = unparkTime;
   }
 
   /// Reset the synchronizer scan cursor so the next call to
@@ -197,6 +233,39 @@ final class SourceManager {
   int get availableSynchronizerCount => _synchronizerSlots
       .where((slot) => slot.state == SynchronizerSlotState.available)
       .length;
+
+  /// The earliest unpark time of an available slot, or null if none is parked.
+  DateTime? get earliestUnparkTime {
+    DateTime? earliest;
+    for (final slot in _synchronizerSlots) {
+      if (slot.unparkTime case final time?
+          when slot.state == SynchronizerSlotState.available &&
+              (earliest == null || time.isBefore(earliest))) {
+        earliest = time;
+      }
+    }
+    return earliest;
+  }
+
+  /// True if a synchronizer other than the current one is eligible.
+  bool get hasOtherAvailableSynchronizer {
+    for (var i = 0; i < _synchronizerSlots.length; i++) {
+      if (i != _synchronizerIndex && _synchronizerSlots[i].isEligible) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// True if a synchronizer earlier than the current one is eligible.
+  bool get hasMorePreferredAvailableSynchronizer {
+    for (var i = 0; i < _synchronizerIndex; i++) {
+      if (_synchronizerSlots[i].isEligible) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// True if any synchronizer slot is the FDv1 fallback, whether or not
   /// it has been engaged.
