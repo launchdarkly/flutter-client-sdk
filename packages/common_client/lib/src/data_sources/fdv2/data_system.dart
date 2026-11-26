@@ -190,9 +190,8 @@ final class FDv2DataSystem {
           .map((factory) => SynchronizerSlot(factory: factory))
           .toList();
 
-      // The FDv1 fallback is the terminal tier: appended last, blocked until
-      // the server directs fallback. Its source never re-asserts the
-      // directive, so engaging it cannot loop.
+      // The FDv1 fallback slot goes last. It is blocked until the server
+      // directs fallback, and blocked again when the fallback ends.
       if (modeDefinition.fdv1Fallback case final fallbackConfig?) {
         synchronizerSlots.add(SynchronizerSlot(
           factory: createFdv1FallbackSynchronizerFactory(

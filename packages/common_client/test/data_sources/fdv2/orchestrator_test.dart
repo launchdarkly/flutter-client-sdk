@@ -81,11 +81,13 @@ ChangeSetResult changeSet({
   Selector selector = Selector.empty,
   PayloadType type = PayloadType.full,
   bool fdv1Fallback = false,
+  Duration? fdv1FallbackTtl,
 }) {
   return ChangeSetResult(
     changeSet: ChangeSet(selector: selector, type: type, updates: const {}),
     persist: true,
     fdv1Fallback: fdv1Fallback,
+    fdv1FallbackTtl: fdv1FallbackTtl,
   );
 }
 
@@ -523,33 +525,6 @@ void main() {
   });
 
   test(
-      'an FDv1 fallback directive engages the fallback slot and blocks the '
-      'FDv2 synchronizers', () async {
-    final fdv2Tier = <FakeSynchronizer>[];
-    final fdv1Tier = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [],
-      synchronizerSlots: [
-        synchronizerSlot(fdv2Tier),
-        synchronizerSlot(fdv1Tier, isFdv1Fallback: true),
-      ],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    expect(fdv1Tier, isEmpty, reason: 'the FDv1 slot starts blocked');
-
-    fdv2Tier.single.controller.add(FDv2SourceResults.terminalError(
-        message: 'fall back', fdv1Fallback: true));
-    await harness.pump();
-
-    expect(fdv1Tier, hasLength(1));
-
-    harness.orchestrator.stop();
-  });
-
-  test(
       'a change set carrying the directive is applied before the fallback '
       'tier engages', () async {
     final fdv2Tier = <FakeSynchronizer>[];
@@ -577,92 +552,6 @@ void main() {
     expect(harness.events.whereType<PayloadEvent>(), hasLength(1));
     expect(harness.selector.state, 'from-stream');
     expect(fdv1Tier, hasLength(1), reason: 'the fallback tier then engages');
-
-    harness.orchestrator.stop();
-  });
-
-  test(
-      'a directive with no fallback tier stays interrupted and retries FDv2 '
-      'after the TTL', () async {
-    final fdv2Tier = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [],
-      synchronizerSlots: [synchronizerSlot(fdv2Tier)],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    fdv2Tier.first.controller.add(FDv2SourceResults.terminalError(
-        message: 'fall back',
-        fdv1Fallback: true,
-        fdv1FallbackTtl: const Duration(milliseconds: 30)));
-    await harness.pump();
-
-    // No fallback tier exists, so the system is not halted; it has not yet
-    // retried either (the TTL has not elapsed).
-    expect(harness.events.whereType<StatusEvent>(), isEmpty,
-        reason: 'the directive does not halt the data system');
-    expect(fdv2Tier, hasLength(1));
-
-    await Future<void>.delayed(const Duration(milliseconds: 60));
-    await harness.pump();
-
-    expect(fdv2Tier, hasLength(2),
-        reason: 'the FDv2 synchronizer is retried once the TTL elapses');
-
-    harness.orchestrator.stop();
-  });
-
-  test(
-      'a directive with no fallback tier and no TTL does not reconnect '
-      'promptly (defaults to a long retry interval)', () async {
-    final fdv2Tier = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [],
-      synchronizerSlots: [synchronizerSlot(fdv2Tier)],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    fdv2Tier.first.controller.add(FDv2SourceResults.terminalError(
-        message: 'fall back', fdv1Fallback: true));
-    await harness.pump();
-    await Future<void>.delayed(const Duration(milliseconds: 80));
-    await harness.pump();
-
-    expect(harness.events.whereType<StatusEvent>(), isEmpty);
-    expect(fdv2Tier, hasLength(1),
-        reason: 'with no TTL the default retry interval is long, so no '
-            'reconnect is observed in the test window');
-
-    harness.orchestrator.stop();
-  });
-
-  test(
-      'a directive with no fallback tier and a zero TTL pauses FDv2 with no '
-      'retry', () async {
-    final fdv2Tier = <FakeSynchronizer>[];
-    final harness = Harness(
-      initializerFactories: [],
-      synchronizerSlots: [synchronizerSlot(fdv2Tier)],
-    );
-
-    harness.orchestrator.start();
-    await harness.pump();
-
-    fdv2Tier.first.controller.add(FDv2SourceResults.terminalError(
-        message: 'fall back',
-        fdv1Fallback: true,
-        fdv1FallbackTtl: Duration.zero));
-    await harness.pump();
-    await Future<void>.delayed(const Duration(milliseconds: 60));
-    await harness.pump();
-
-    expect(harness.events.whereType<StatusEvent>(), isEmpty,
-        reason: 'pausing is not a halt');
-    expect(fdv2Tier, hasLength(1), reason: 'a zero TTL means no retry');
 
     harness.orchestrator.stop();
   });
@@ -800,9 +689,7 @@ void main() {
   group('synchronizer parking', () {
     final terminalError = FDv2SourceResults.terminalError(message: 'denied');
 
-    test(
-        'a terminal error starts the next synchronizer after the failover '
-        'delay', () {
+    test('a terminal error starts the next synchronizer after a delay', () {
       fakeAsync((async) {
         final first = <FakeSynchronizer>[];
         final second = <FakeSynchronizer>[];
@@ -960,8 +847,7 @@ void main() {
       });
     });
 
-    test('while every synchronizer is parked, none starts until a park ends',
-        () {
+    test('with every synchronizer parked, none starts until a park ends', () {
       fakeAsync((async) {
         final first = <FakeSynchronizer>[];
         final second = <FakeSynchronizer>[];
@@ -1030,8 +916,7 @@ void main() {
     final interrupted = FDv2SourceResults.interrupted(message: 'down');
     final terminalError = FDv2SourceResults.terminalError(message: 'denied');
 
-    test('a change set during an interruption restarts the fallback timeout',
-        () {
+    test('a change set restarts the fallback timeout', () {
       fakeAsync((async) {
         final first = <FakeSynchronizer>[];
         final second = <FakeSynchronizer>[];
@@ -1088,9 +973,7 @@ void main() {
       });
     });
 
-    test(
-        'a fallback with no other eligible synchronizer waits for one to '
-        'unpark', () {
+    test('a fallback with nowhere to go waits for an unpark', () {
       fakeAsync((async) {
         final first = <FakeSynchronizer>[];
         final second = <FakeSynchronizer>[];
@@ -1187,15 +1070,299 @@ void main() {
       });
     });
   });
+
+  group('directed fallback to FDv1', () {
+    const ttl = Duration(seconds: 60);
+    final directive = FDv2SourceResults.interrupted(
+        message: 'fall back', fdv1Fallback: true, fdv1FallbackTtl: ttl);
+
+    test('the FDv1 fallback ends after the TTL and FDv2 starts again', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2], fdv1: fdv1);
+
+        fdv2.single.controller.add(directive);
+        async.flushMicrotasks();
+        // The FDv1 fallback synchronizer runs in place of FDv2.
+        expect(fdv1, hasLength(1));
+        async.elapse(ttl - const Duration(milliseconds: 1));
+        // FDv2 has not started again before the TTL ends.
+        expect(fdv2, hasLength(1));
+        async.elapse(const Duration(milliseconds: 1));
+        // FDv2 starts again when the TTL ends, and FDv1 stops.
+        expect(fdv2, hasLength(2));
+        expect(fdv1.single.closed, isTrue);
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('an invalid or missing TTL uses the default TTL', () {
+      const badTtls = <Duration?>[
+        null,
+        Duration.zero,
+        Duration(seconds: -5),
+        Duration(hours: 2),
+      ];
+      for (final badTtl in badTtls) {
+        fakeAsync((async) {
+          final fdv2 = <FakeSynchronizer>[];
+          final fdv1 = <FakeSynchronizer>[];
+          final harness = startHarness(async, [fdv2], fdv1: fdv1);
+
+          fdv2.single.controller.add(FDv2SourceResults.interrupted(
+              message: 'fall back',
+              fdv1Fallback: true,
+              fdv1FallbackTtl: badTtl));
+          // Wait for just under the shortest default TTL.
+          async.elapse(const Duration(milliseconds: 1799999));
+          // FDv2 has not started again.
+          expect(fdv2, hasLength(1), reason: 'TTL $badTtl');
+          // Wait out the longest default TTL.
+          async.elapse(const Duration(milliseconds: 1800001));
+          // FDv2 has started again.
+          expect(fdv2, hasLength(2), reason: 'TTL $badTtl');
+
+          harness.orchestrator.stop();
+        });
+      }
+    });
+
+    test('a directive during the FDv1 fallback replaces its TTL', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2], fdv1: fdv1);
+
+        fdv2.single.controller.add(directive);
+        async.elapse(const Duration(seconds: 30));
+        // FDv1 sends the directive again, halfway through the TTL.
+        fdv1.single.controller
+            .add(changeSet(fdv1Fallback: true, fdv1FallbackTtl: ttl));
+        async.elapse(const Duration(seconds: 59));
+        // FDv2 has not started again before the new TTL ends.
+        expect(fdv2, hasLength(1));
+        // FDv1 kept running through the directive.
+        expect(fdv1, hasLength(1));
+        async.elapse(const Duration(seconds: 1));
+        // FDv2 starts again when the new TTL ends.
+        expect(fdv2, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('a directive after the fallback ends falls back again', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2], fdv1: fdv1);
+
+        fdv2.single.controller.add(directive);
+        async.elapse(ttl);
+        // FDv2 sends the directive again after it starts again.
+        fdv2.last.controller.add(directive);
+        async.flushMicrotasks();
+
+        // The FDv1 fallback synchronizer runs again.
+        expect(fdv1, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('with no FDv1 tier, a directive stops FDv2 until the TTL ends', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2]);
+
+        fdv2.single.controller
+            .add(changeSet(fdv1Fallback: true, fdv1FallbackTtl: ttl));
+        async.flushMicrotasks();
+        // The change set that carried the directive was applied.
+        expect(harness.events.whereType<PayloadEvent>(), hasLength(1));
+        // No synchronizer runs.
+        expect(fdv2.single.closed, isTrue);
+        // An interrupted status follows the payload, so it is applied last.
+        expect(harness.events.last,
+            isA<StatusEvent>().having((e) => e.shutdown, 'shutdown', false));
+        async.elapse(ttl);
+        // FDv2 starts again when the TTL ends.
+        expect(fdv2, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('the fallback ends on time while FDv1 is parked', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2], fdv1: fdv1);
+
+        fdv2.single.controller.add(directive);
+        async.elapse(const Duration(seconds: 1));
+        fdv1.single.controller
+            .add(FDv2SourceResults.terminalError(message: 'denied'));
+        async.elapse(const Duration(seconds: 59));
+
+        // FDv2 starts again when the TTL ends, though FDv1 is parked.
+        expect(fdv2, hasLength(2));
+        expect(fdv1, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('FDv2 still parked when the fallback ends waits for its park', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2], fdv1: fdv1);
+
+        // A terminal error that carries the directive also parks FDv2.
+        fdv2.single.controller.add(FDv2SourceResults.terminalError(
+            message: 'fall back', fdv1Fallback: true, fdv1FallbackTtl: ttl));
+        async.elapse(ttl);
+        // The fallback ended, so FDv1 stopped.
+        expect(fdv1.single.closed, isTrue);
+        // FDv2 is still parked, so it has not started again.
+        expect(fdv2, hasLength(1));
+        // Wait out the longest park delay.
+        async.elapse(const Duration(minutes: 5) - ttl);
+        // FDv2 starts again when its park ends.
+        expect(fdv2, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('the FDv1 synchronizer starts again when its park ends', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2], fdv1: fdv1);
+
+        // With no TTL, the fallback lasts at least 30 minutes.
+        fdv2.single.controller.add(FDv2SourceResults.interrupted(
+            message: 'fall back', fdv1Fallback: true));
+        async.flushMicrotasks();
+        fdv1.single.controller
+            .add(FDv2SourceResults.terminalError(message: 'denied'));
+        // Wait out the longest park delay.
+        async.elapse(const Duration(minutes: 5));
+
+        // FDv1 starts again, and FDv2 stays stopped.
+        expect(fdv1, hasLength(2));
+        expect(fdv2, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('an initializer directive with a selector signals ready', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2],
+            fdv1: fdv1,
+            initializers: [
+              initializerFactory(changeSet(
+                  selector: const Selector(state: 's', version: 1),
+                  fdv1Fallback: true)),
+            ]);
+
+        // The payload was applied and signaled ready.
+        expect(harness.events.whereType<PayloadEvent>(), hasLength(1));
+        expect(harness.events.whereType<InitializedEvent>(), hasLength(1));
+        // The FDv1 fallback synchronizer runs in place of FDv2.
+        expect(fdv1, hasLength(1));
+        expect(fdv2, isEmpty);
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('an initializer directive with no selector waits for FDv1 data', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2],
+            fdv1: fdv1,
+            initializers: [
+              initializerFactory(changeSet(fdv1Fallback: true)),
+            ]);
+
+        // The payload has no selector, so it does not signal ready.
+        expect(harness.events.whereType<PayloadEvent>(), hasLength(1));
+        expect(harness.events.whereType<InitializedEvent>(), isEmpty);
+        fdv1.single.controller.add(changeSet());
+        async.flushMicrotasks();
+        // The first FDv1 change set signals ready.
+        expect(harness.events.whereType<InitializedEvent>(), hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('with no FDv1 tier, an initializer directive delays FDv2', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [
+          fdv2
+        ], initializers: [
+          initializerFactory(changeSet(
+              selector: const Selector(state: 's', version: 1),
+              fdv1Fallback: true,
+              fdv1FallbackTtl: ttl)),
+        ]);
+
+        // No synchronizer runs during the fallback.
+        expect(fdv2, isEmpty);
+        async.elapse(ttl);
+        // FDv2 starts when the TTL ends.
+        expect(fdv2, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('with no FDv2 synchronizer, the fallback end does not halt', () {
+      fakeAsync((async) {
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [],
+            fdv1: fdv1,
+            initializers: [
+              initializerFactory(directive),
+            ]);
+
+        // The FDv1 fallback synchronizer runs.
+        expect(fdv1, hasLength(1));
+        // Run well past the end of the fallback.
+        async.elapse(const Duration(hours: 2));
+        // The data system did not shut down, so a pending identify waits.
+        expect(harness.events.whereType<StatusEvent>().where((e) => e.shutdown),
+            isEmpty);
+
+        harness.orchestrator.stop();
+      });
+    });
+  });
 }
 
 /// Starts an orchestrator on the fake clock of [async], with one slot for
-/// each list of created synchronizers.
+/// each list of created synchronizers, and an FDv1 fallback slot for [fdv1].
 Harness startHarness(FakeAsync async, List<List<FakeSynchronizer>> slots,
-    {Duration recoveryTimeout = const Duration(seconds: 300)}) {
+    {List<FakeSynchronizer>? fdv1,
+    List<InitializerFactory> initializers = const [],
+    Duration recoveryTimeout = const Duration(seconds: 300)}) {
   final harness = Harness(
-    initializerFactories: [],
-    synchronizerSlots: [for (final created in slots) synchronizerSlot(created)],
+    initializerFactories: initializers,
+    synchronizerSlots: [
+      for (final created in slots) synchronizerSlot(created),
+      if (fdv1 != null) synchronizerSlot(fdv1, isFdv1Fallback: true),
+    ],
     recoveryTimeout: recoveryTimeout,
     now: () => DateTime(1).add(async.elapsed),
   );

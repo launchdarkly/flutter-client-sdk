@@ -20,10 +20,7 @@ sealed class FDv2SourceResult {
   /// Whether the server indicated FDv1 fallback is needed.
   final bool fdv1Fallback;
 
-  /// How long to remain on the fallback before retrying FDv2, when
-  /// [fdv1Fallback] is set. `null` means the server gave no time-to-live
-  /// (the caller applies its default); [Duration.zero] means remain
-  /// indefinitely with no automatic retry.
+  /// The server's fallback TTL when [fdv1Fallback] is set, or null if none.
   final Duration? fdv1FallbackTtl;
 
   const FDv2SourceResult({this.fdv1Fallback = false, this.fdv1FallbackTtl});

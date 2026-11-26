@@ -584,7 +584,7 @@ void main() {
       final status = emissions.single as StatusResult;
       expect(status.state, SourceState.terminalError);
       expect(status.fdv1Fallback, isTrue);
-      // A zero TTL means remain on the fallback indefinitely.
+      // The TTL is passed through as the server gave it.
       expect(status.fdv1FallbackTtl, Duration.zero);
       expect(sse.isClosed, isTrue);
     });
@@ -863,8 +863,7 @@ void main() {
   group('reset threshold', () {
     const resetThreshold = Duration(seconds: 60);
 
-    test('a stream that stays healthy reports that it met the reset threshold',
-        () {
+    test('a healthy stream reports the reset threshold after 60 seconds', () {
       fakeAsync((async) {
         final sse = makeSse();
         final base = makeBase(sse);

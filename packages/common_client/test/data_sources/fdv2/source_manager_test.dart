@@ -261,7 +261,7 @@ void main() {
     manager.nextAvailableSynchronizer();
     expect(fdv2Created, hasLength(1));
 
-    manager.engageFdv1Fallback();
+    manager.startFdv1Fallback(DateTime(2));
     expect(manager.availableSynchronizerCount, 1);
 
     manager.nextAvailableSynchronizer();
@@ -270,17 +270,41 @@ void main() {
         reason: 'the FDv2 tier is disabled after fallback');
   });
 
-  test('engaging FDv1 fallback without a configured slot does nothing', () {
+  test('with no FDv1 slot, the FDv1 fallback blocks every slot', () {
     final created = <RecordingSynchronizer>[];
     final manager = _manager(slots: [_slot(0, created), _slot(1, created)]);
 
-    expect(manager.hasFdv1FallbackConfigured, isFalse);
-    manager.engageFdv1Fallback();
+    manager.startFdv1Fallback(DateTime(2));
 
-    expect(manager.availableSynchronizerCount, 2,
-        reason: 'blocking every slot without unblocking a fallback would '
-            'leave nothing to activate');
-    expect(manager.nextAvailableSynchronizer(), isNotNull);
+    // No slot can be selected until the fallback ends.
+    expect(manager.availableSynchronizerCount, 0);
+    expect(manager.nextAvailableSynchronizer(), isNull);
+  });
+
+  test('the FDv1 fallback ends at its end time', () {
+    var now = DateTime(1);
+    final fdv2Created = <RecordingSynchronizer>[];
+    final fdv1Created = <RecordingSynchronizer>[];
+    final manager = _manager(slots: [
+      _slot(0, fdv2Created),
+      _slot(1, fdv1Created, isFdv1Fallback: true),
+    ], now: () => now);
+
+    // Fall back to FDv1 for one minute.
+    manager.startFdv1Fallback(now.add(const Duration(minutes: 1)));
+    manager.nextAvailableSynchronizer();
+    // The fallback has not ended before its end time.
+    expect(manager.endFdv1FallbackIfExpired(), isFalse);
+
+    // The end time arrives.
+    now = now.add(const Duration(minutes: 1));
+    // The fallback ends.
+    expect(manager.endFdv1FallbackIfExpired(), isTrue);
+    expect(manager.fdv1FallbackEndTime, isNull);
+    manager.nextAvailableSynchronizer();
+    // The FDv2 slot is selected again, and the FDv1 slot is blocked again.
+    expect(fdv2Created, hasLength(1));
+    expect(fdv1Created, hasLength(1));
   });
 
   test('close prevents further source creation', () {

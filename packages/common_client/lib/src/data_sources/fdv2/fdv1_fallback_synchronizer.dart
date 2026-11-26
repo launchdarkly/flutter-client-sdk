@@ -19,8 +19,8 @@ import 'source_result.dart';
 /// translated into FDv2 change sets.
 ///
 /// Engaged only when the server directs fallback (the `x-ld-fd-fallback`
-/// response header, detected by the primary FDv2 sources). It is the terminal
-/// tier and never re-asserts the fallback directive -- every result it emits
+/// response header, detected by the primary FDv2 sources), until the fallback
+/// TTL ends. It never reports the directive itself -- every result it emits
 /// carries `fdv1Fallback: false`.
 ///
 /// FDv1 has no delta protocol, so each response is a complete flag set,

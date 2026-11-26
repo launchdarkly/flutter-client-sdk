@@ -53,20 +53,6 @@ enum _SynchronizerOutcome {
   stop,
 }
 
-/// How the orchestrator responds to server-directed actions.
-enum _DirectiveAction {
-  /// No directive present; carry on normally.
-  none,
-
-  /// An FDv1 fallback tier exists and was engaged; advance to it.
-  engageFdv1Fallback,
-
-  /// The directive was received but no FDv1 fallback tier is configured.
-  /// The SDK stays interrupted and retries FDv2 after the directive's TTL
-  /// rather than removing the source.
-  deferRetry,
-}
-
 /// The FDv2 data source orchestrator.
 ///
 /// Runs the initializer chain to bring the SDK to a usable state, then
@@ -108,13 +94,14 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   bool _emittedPayload = false;
   bool _initialized = false;
 
-  /// Default wait before retrying FDv2 after a fallback directive arrives
-  /// with no FDv1 fallback tier configured and no server-provided TTL.
-  static const Duration _defaultFallbackRetryInterval = Duration(hours: 1);
+  /// True if the last status reported for this data source was a failure.
+  bool _failed = false;
 
-  /// Overrides the next recycle delay when set (consumed once), used to
-  /// honor a fallback directive's retry TTL.
-  Duration? _pendingRetryDelay;
+  /// The duration of a fallback to FDv1 when the directive has no valid TTL.
+  static const Duration _defaultFallbackTtl = Duration(hours: 1);
+
+  /// The longest valid TTL of a fallback directive.
+  static const Duration _maxFallbackTtl = Duration(hours: 1);
 
   /// Ends each wait in progress early. [stop] completes them.
   final Set<Completer<void>> _waitCompleters = {};
@@ -232,11 +219,31 @@ final class FDv2DataSourceOrchestrator implements DataSource {
       _selectorUpdater(result.changeSet.selector);
     }
     _emittedPayload = true;
+    _failed = false;
     _controller.add(
         PayloadEvent(result.changeSet, environmentId: result.environmentId));
   }
 
+  /// Reports an unexpected failure of a synchronizer.
+  void _reportError(String message) {
+    _failed = true;
+    _statusManager.setErrorByKind(ErrorKind.unknown, message);
+  }
+
+  /// Reports that the data source is interrupted with no new error. Keeps
+  /// the error from the last status if it was a failure, and otherwise
+  /// reports a generic one.
+  void _reportInterrupted() {
+    if (_failed || _closed || _controller.isClosed) return;
+    _failed = true;
+    // Send an event, not a direct status call. DataSourceManager handles
+    // events in order, so an earlier payload cannot overwrite it with valid.
+    _controller
+        .add(StatusEvent(ErrorKind.unknown, null, 'Data source interrupted'));
+  }
+
   void _reportTransientError(StatusResult result) {
+    _failed = true;
     final message = result.message ?? 'FDv2 data source reported an error';
     if (result.statusCode case final statusCode?) {
       _statusManager.setErrorResponse(statusCode, message);
@@ -263,45 +270,36 @@ final class FDv2DataSourceOrchestrator implements DataSource {
     _controller.add(InitializedEvent());
   }
 
-  /// Classifies a server-directed FDv1 fallback and, for
-  /// [_DirectiveAction.engageFdv1Fallback], makes the source manager switch
-  /// tiers. The directive is ignored ([_DirectiveAction.none]) when the
-  /// FDv1 fallback synchronizer is already the active source, so it cannot
-  /// loop (the fallback source also never re-asserts the directive). When
-  /// there is no FDv1 fallback tier we defer retrying FDv2
-  /// ([_DirectiveAction.deferRetry]).
-  _DirectiveAction _processDirective(FDv2SourceResult result) {
-    if (!result.fdv1Fallback ||
-        _sourceManager.isCurrentSynchronizerFdv1Fallback) {
-      return _DirectiveAction.none;
+  /// The duration of the fallback to FDv1 for a directive with [ttl]. A TTL
+  /// from the server is used as is when it is more than zero and at most
+  /// [_maxFallbackTtl]. Otherwise the default applies, less a random jitter.
+  Duration _fallbackTtl(Duration? ttl) {
+    if (ttl case final serverTtl?
+        when serverTtl > Duration.zero && serverTtl <= _maxFallbackTtl) {
+      return serverTtl;
     }
-    if (_sourceManager.hasFdv1FallbackConfigured) {
-      _logger.warn('Server directed fallback to FDv1; engaging the FDv1 '
-          'fallback synchronizer.');
-      _sourceManager.engageFdv1Fallback();
-      return _DirectiveAction.engageFdv1Fallback;
-    }
-    return _DirectiveAction.deferRetry;
+    return _jittered(_defaultFallbackTtl);
   }
 
-  /// Honors a fallback directive that has no FDv1 tier to engage: the SDK
-  /// stays interrupted and schedules an FDv2 retry after the directive's
-  /// TTL. A TTL of zero means remain indefinitely (no retry); an absent
-  /// TTL uses [_defaultFallbackRetryInterval].
-  void _scheduleFallbackRetry(
-      Duration? ttl, void Function(_SynchronizerOutcome) resolve) {
-    if (ttl == Duration.zero) {
-      _logger.warn('Server directed FDv1 fallback with no fallback tier '
-          'configured and an indefinite TTL; FDv2 updates are paused.');
-      resolve(_SynchronizerOutcome.stop);
-      return;
+  /// Falls back to FDv1 for [ttl], because of the directive in [result]. If
+  /// no FDv1 fallback synchronizer is configured, no synchronizer runs until
+  /// the fallback ends.
+  void _fallBackToFdv1(Duration ttl, FDv2SourceResult result) {
+    _sourceManager.startFdv1Fallback(_now().add(ttl));
+    if (_sourceManager.hasFdv1FallbackConfigured) {
+      _logger.info('Falling back to FDv1 fallback synchronizer.');
+    } else {
+      _logger.warn('Fallback to FDv1 was requested, but no FDv1 fallback '
+          'synchronizer is configured.');
+      // Report the error that came with the directive, if any.
+      switch (result) {
+        case StatusResult():
+          _reportTransientError(result);
+        case ChangeSetResult():
+          _reportInterrupted();
+      }
     }
-    final delay = ttl ?? _defaultFallbackRetryInterval;
-    _logger.warn('Server directed FDv1 fallback but no fallback tier is '
-        'configured; staying interrupted and retrying FDv2 in '
-        '${delay.inSeconds}s.');
-    _pendingRetryDelay = delay;
-    resolve(_SynchronizerOutcome.recycle);
+    _logger.info('FDv2 retry scheduled in ${ttl.inSeconds}s.');
   }
 
   /// Waits [d], or until [stop] is called.
@@ -370,32 +368,29 @@ final class FDv2DataSourceOrchestrator implements DataSource {
       final result = await initializer.run();
       if (_closed) return;
 
+      // The directive takes priority over the rest of the result.
+      if (result.fdv1Fallback) {
+        if (result is ChangeSetResult &&
+            result.changeSet.type != PayloadType.none) {
+          _emitPayload(result);
+          // Only a payload with a selector makes the data source ready.
+          if (result.changeSet.selector.isNotEmpty) {
+            _emitInitialized();
+          }
+        }
+        _fallBackToFdv1(_fallbackTtl(result.fdv1FallbackTtl), result);
+        return;
+      }
+
       switch (result) {
         case ChangeSetResult():
           if (result.changeSet.type != PayloadType.none) {
             _emitPayload(result);
             dataReceived = true;
-
-            switch (_processDirective(result)) {
-              case _DirectiveAction.engageFdv1Fallback:
-                // Data received but the server directed FDv1 fallback;
-                // move on to synchronizers where the fallback tier runs
-                // and its first change set completes initialization.
-                return;
-              case _DirectiveAction.deferRetry:
-                // An initializer is one-shot and cannot retry itself;
-                // let the chain exhaust and leave retry timing to the
-                // synchronizer tier.
-                break;
-              case _DirectiveAction.none:
-                if (result.changeSet.selector.isNotEmpty) {
-                  // A selector means a complete, server-versioned payload:
-                  // initialization is done. A selector-less payload (e.g.
-                  // cache) is applied, but we keep initializing toward
-                  // network data.
-                  _emitInitialized();
-                  return;
-                }
+            if (result.changeSet.selector.isNotEmpty) {
+              // A payload with a selector completes initialization.
+              _emitInitialized();
+              return;
             }
           }
         case StatusResult():
@@ -410,10 +405,6 @@ final class FDv2DataSourceOrchestrator implements DataSource {
               return;
             case SourceState.goodbye:
               break;
-          }
-          if (_processDirective(result) ==
-              _DirectiveAction.engageFdv1Fallback) {
-            return;
           }
       }
     }
@@ -451,20 +442,31 @@ final class FDv2DataSourceOrchestrator implements DataSource {
       return;
     }
 
+    // No synchronizer can ever run, so the data system ends here.
+    if (!_sourceManager.hasFdv2Synchronizers &&
+        _sourceManager.availableSynchronizerCount == 0) {
+      if (!_emittedPayload) {
+        _halt('All FDv2 data sources exhausted without receiving data');
+      } else if (_synchronizerSlots.isNotEmpty) {
+        _logger.warn('No available FDv2 synchronizer remains; the SDK '
+            'will not receive further updates.');
+      }
+      return;
+    }
+
     Synchronizer? synchronizer;
     var recycleCurrent = false;
 
     while (!_closed) {
       if (recycleCurrent) {
         recycleCurrent = false;
-        final delay = _pendingRetryDelay ?? _recycleDelay;
-        _pendingRetryDelay = null;
-        if (delay > Duration.zero) {
-          await _delay(delay);
+        if (_recycleDelay > Duration.zero) {
+          await _delay(_recycleDelay);
           if (_closed) return;
         }
         try {
-          synchronizer = _sourceManager.recreateCurrentSynchronizer();
+          synchronizer = _sourceManager.recreateCurrentSynchronizer() ??
+              await _startNextSynchronizer();
         } catch (err) {
           _parkSynchronizerThatFailedToBuild(err);
           await _delay(_jittered(_failoverDelay));
@@ -474,16 +476,8 @@ final class FDv2DataSourceOrchestrator implements DataSource {
         synchronizer = await _startNextSynchronizer();
       }
 
-      if (synchronizer == null) {
-        if (_closed) return;
-        if (!_emittedPayload) {
-          _halt('All FDv2 data sources exhausted without receiving data');
-        } else if (_synchronizerSlots.isNotEmpty) {
-          _logger.warn('No available FDv2 synchronizer remains; the SDK '
-              'will not receive further updates.');
-        }
-        return;
-      }
+      // The orchestrator stopped.
+      if (synchronizer == null) return;
 
       final outcome = await _runSynchronizer(synchronizer);
       switch (outcome) {
@@ -501,11 +495,15 @@ final class FDv2DataSourceOrchestrator implements DataSource {
     }
   }
 
-  /// Starts the next eligible synchronizer. While every synchronizer is
-  /// parked, waits for the earliest unpark time. Returns null if the
-  /// orchestrator stops, or if no synchronizer can start.
+  /// Starts the next eligible synchronizer. If the FDv1 fallback has ended,
+  /// this first makes the FDv2 synchronizers available again. While none is
+  /// eligible, waits for the earliest unpark time or the end of the FDv1
+  /// fallback. Returns null if the orchestrator stops.
   Future<Synchronizer?> _startNextSynchronizer() async {
     while (!_closed) {
+      if (_sourceManager.endFdv1FallbackIfExpired()) {
+        _logger.info('Fallback TTL elapsed, restarting FDv2 data sources.');
+      }
       final Synchronizer? synchronizer;
       try {
         synchronizer = _sourceManager.nextAvailableSynchronizer();
@@ -515,13 +513,29 @@ final class FDv2DataSourceOrchestrator implements DataSource {
         continue;
       }
       if (synchronizer != null) return synchronizer;
+      if (_closed) return null;
 
       final unparkTime = _sourceManager.earliestUnparkTime;
-      // Nothing is parked, so no synchronizer can start again.
-      if (unparkTime == null) return null;
-      final wait = unparkTime.difference(_now());
-      _logger.warn('All synchronizers are backing off; the next attempt is '
-          'in ${wait.inSeconds}s.');
+      final wakeTime =
+          _earliest([unparkTime, _sourceManager.fdv1FallbackEndTime]);
+      final Duration wait;
+      if (wakeTime == null) {
+        // The FDv1 fallback ended, and no FDv2 synchronizer is configured.
+        wait = _parkInitialDelay;
+        _logger.error('No synchronizer can be started; checking again in '
+            '${wait.inSeconds}s.');
+      } else {
+        wait = wakeTime.difference(_now());
+        if (unparkTime == null) {
+          _logger.warn('No synchronizer is available until the FDv1 fallback '
+              'ends in ${wait.inSeconds}s.');
+        } else {
+          _logger.warn('All synchronizers are backing off for at least '
+              '${wait.inSeconds}s.');
+        }
+      }
+      // No synchronizer is running until the wait ends.
+      _reportInterrupted();
       await _delay(wait);
       // Start the most-preferred synchronizer that is no longer parked.
       _sourceManager.resetSynchronizerIndex();
@@ -532,8 +546,7 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   /// Reports and parks the synchronizer that failed to build.
   void _parkSynchronizerThatFailedToBuild(Object err) {
     _logger.error('Failed to build a synchronizer: ${err.runtimeType}');
-    _statusManager.setErrorByKind(
-        ErrorKind.unknown, 'Failed to build a synchronizer');
+    _reportError('Failed to build a synchronizer');
     _parkCurrentSynchronizer(err.runtimeType.toString());
   }
 
@@ -574,6 +587,7 @@ final class FDv2DataSourceOrchestrator implements DataSource {
           if (!recoveryMet) recoveryTime,
           if (!fallbackMet) fallbackTime,
           _sourceManager.earliestUnparkTime,
+          _sourceManager.fdv1FallbackEndTime,
         ]);
         if (await _awaitUntil(next, wakeTime)) {
           final hasResult = await next;
@@ -583,11 +597,13 @@ final class FDv2DataSourceOrchestrator implements DataSource {
           if (!hasResult) {
             // The stream ended by itself, so park the synchronizer.
             const message = 'Synchronizer stream ended unexpectedly';
-            _statusManager.setErrorByKind(ErrorKind.unknown, message);
+            _reportError(message);
             _parkCurrentSynchronizer(message);
             return _SynchronizerOutcome.parked;
           }
           final result = results.current;
+          // How the result ends the run, or null if it does not.
+          _SynchronizerOutcome? ending;
 
           switch (result) {
             case ChangeSetResult():
@@ -615,46 +631,46 @@ final class FDv2DataSourceOrchestrator implements DataSource {
                   _logger.warn('Synchronizer terminal error: '
                       '${result.message ?? 'unknown error'}');
                   _reportTransientError(result);
-                  switch (_processDirective(result)) {
-                    case _DirectiveAction.engageFdv1Fallback:
-                      return _SynchronizerOutcome.advance;
-                    case _DirectiveAction.deferRetry:
-                      _scheduleFallbackRetry(result.fdv1FallbackTtl, resolve);
-                      continue;
-                    case _DirectiveAction.none:
-                      _parkCurrentSynchronizer(result.message);
-                      return _SynchronizerOutcome.parked;
-                  }
+                  _parkCurrentSynchronizer(result.message);
+                  ending = _SynchronizerOutcome.parked;
                 case SourceState.shutdown:
                   // The synchronizer shut down by itself, so park it.
                   final message =
                       result.message ?? 'Synchronizer shut down unexpectedly';
-                  _statusManager.setErrorByKind(ErrorKind.unknown, message);
+                  _reportError(message);
                   _parkCurrentSynchronizer(message);
-                  return _SynchronizerOutcome.parked;
+                  ending = _SynchronizerOutcome.parked;
                 case SourceState.goodbye:
                   _logger.info('Server requested disconnect (goodbye); '
                       're-establishing the synchronizer.');
-                  return _SynchronizerOutcome.recycle;
+                  ending = _SynchronizerOutcome.recycle;
               }
           }
 
-          switch (_processDirective(result)) {
-            case _DirectiveAction.engageFdv1Fallback:
-              // The change set that carried the directive was applied above.
+          // A directive takes precedence over the rest of the result.
+          if (result.fdv1Fallback) {
+            final ttl = _fallbackTtl(result.fdv1FallbackTtl);
+            if (_sourceManager.isCurrentSynchronizerFdv1Fallback) {
+              // A directive during the FDv1 fallback replaces its TTL.
+              _sourceManager.startFdv1Fallback(_now().add(ttl));
+              _logger.info('FDv2 retry scheduled in ${ttl.inSeconds}s.');
+            } else {
+              _fallBackToFdv1(ttl, result);
+              // The directive ends the run with no failover delay.
               return _SynchronizerOutcome.advance;
-            case _DirectiveAction.deferRetry:
-              _scheduleFallbackRetry(result.fdv1FallbackTtl, resolve);
-              continue;
-            case _DirectiveAction.none:
-              break;
+            }
           }
+          if (ending case final outcome?) return outcome;
         }
         if (outcome.isCompleted) break;
 
         // Check every deadline against the current time.
         final now = _now();
         _sourceManager.unparkExpiredSynchronizers();
+        if (_sourceManager.endFdv1FallbackIfExpired()) {
+          _logger.info('Fallback TTL elapsed, restarting FDv2 data sources.');
+          return _SynchronizerOutcome.advance;
+        }
         final recoveryJustMet =
             !recoveryMet && recoveryTime != null && !now.isBefore(recoveryTime);
         final fallbackJustMet =
@@ -691,8 +707,7 @@ final class FDv2DataSourceOrchestrator implements DataSource {
       if (_closed) return _SynchronizerOutcome.stop;
       // An error while running the synchronizer parks it.
       _logger.error('Error running a synchronizer: ${err.runtimeType}');
-      _statusManager.setErrorByKind(
-          ErrorKind.unknown, 'Error running a synchronizer');
+      _reportError('Error running a synchronizer');
       _parkCurrentSynchronizer(err.runtimeType.toString());
       return _SynchronizerOutcome.parked;
     } finally {

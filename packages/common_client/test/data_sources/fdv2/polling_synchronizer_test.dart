@@ -257,8 +257,7 @@ void main() {
     sync.close();
   });
 
-  test('the second consecutive successful poll meets the reset threshold',
-      () async {
+  test('two successful polls in a row meet the reset threshold', () async {
     // Three polls in a row succeed.
     final poll = ScriptedPoll([_changeSet(), _changeSet(), _changeSet()]);
     final timerFactory = FakeTimerFactory();

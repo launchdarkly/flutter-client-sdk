@@ -60,7 +60,7 @@ final class SynchronizerSlot {
 /// - The synchronizer scan cursor doubles as the active-slot pointer:
 ///   from an activation ([nextAvailableSynchronizer] or
 ///   [recreateCurrentSynchronizer]) until the next cursor mutation
-///   ([resetSynchronizerIndex] or [engageFdv1Fallback]), the cursor
+///   ([resetSynchronizerIndex] or [endFdv1FallbackIfExpired]), the cursor
 ///   identifies the running synchronizer's slot. The members that act on
 ///   the current synchronizer, such as [isPrimarySynchronizer] and
 ///   [parkCurrentSynchronizer], read the cursor and are only meaningful
@@ -80,6 +80,9 @@ final class SourceManager {
   int _initializerIndex = -1;
   int _synchronizerIndex = -1;
   bool _shutdown = false;
+
+  /// When the fallback to FDv1 ends, or null if it is not engaged.
+  DateTime? _fdv1FallbackEndTime;
 
   SourceManager({
     required List<InitializerFactory> initializerFactories,
@@ -199,27 +202,44 @@ final class SourceManager {
   /// [nextAvailableSynchronizer] starts from the beginning. After a
   /// reset the cursor no longer identifies the active slot; activate a
   /// new synchronizer before consulting [isPrimarySynchronizer] or
-  /// [blockCurrentSynchronizer].
+  /// [parkCurrentSynchronizer].
   void resetSynchronizerIndex() {
     _synchronizerIndex = -1;
   }
 
-  /// Block all non-FDv1 synchronizers, unblock the FDv1 fallback, and
-  /// reset the scan cursor so the next activation selects the fallback.
-  /// Does nothing when no FDv1 fallback slot is configured, since
-  /// blocking every slot without unblocking one would leave nothing to
-  /// activate. The active source keeps running until the next
-  /// activation closes it.
-  void engageFdv1Fallback() {
-    if (!hasFdv1FallbackConfigured) {
-      return;
-    }
+  /// Block all non-FDv1 synchronizers and unblock the FDv1 fallback, until
+  /// [endTime]. The active source keeps running until the next activation
+  /// closes it, and the cursor still identifies it, so calling this again
+  /// during the fallback only replaces the end time.
+  void startFdv1Fallback(DateTime endTime) {
+    _fdv1FallbackEndTime = endTime;
     for (final slot in _synchronizerSlots) {
       slot.state = slot.isFdv1Fallback
           ? SynchronizerSlotState.available
           : SynchronizerSlotState.blocked;
     }
+  }
+
+  /// When the fallback to FDv1 ends, or null if it is not engaged.
+  DateTime? get fdv1FallbackEndTime => _fdv1FallbackEndTime;
+
+  /// Ends the fallback to FDv1 if its end time has arrived. This unblocks
+  /// the FDv2 synchronizers, blocks the FDv1 fallback, and starts the
+  /// search for the next synchronizer from the most-preferred one. Returns
+  /// true if the fallback ended.
+  bool endFdv1FallbackIfExpired() {
+    final endTime = _fdv1FallbackEndTime;
+    if (endTime == null || _now().isBefore(endTime)) {
+      return false;
+    }
+    _fdv1FallbackEndTime = null;
+    for (final slot in _synchronizerSlots) {
+      slot.state = slot.isFdv1Fallback
+          ? SynchronizerSlotState.blocked
+          : SynchronizerSlotState.available;
+    }
     _synchronizerIndex = -1;
+    return true;
   }
 
   /// True if the active synchronizer occupies the first available slot
@@ -271,6 +291,10 @@ final class SourceManager {
   /// it has been engaged.
   bool get hasFdv1FallbackConfigured =>
       _synchronizerSlots.any((slot) => slot.isFdv1Fallback);
+
+  /// True if any synchronizer slot is not the FDv1 fallback.
+  bool get hasFdv2Synchronizers =>
+      _synchronizerSlots.any((slot) => !slot.isFdv1Fallback);
 
   /// True when the active synchronizer is the FDv1 fallback. Reads the scan
   /// cursor, so it is only meaningful while the cursor identifies the active
