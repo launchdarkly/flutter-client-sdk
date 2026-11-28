@@ -988,7 +988,16 @@ final class LDCommonClient {
   ///
   /// The [eventName] is the key associated with the event or experiment. [data] is an optional parameter for additional
   /// data to include in the event for data export. [metricValue] can be used to record numeric metric for experimentation.
+  /// If [metricValue] is NaN or infinite, then the event is not recorded.
   void track(String eventName, {LDValue? data, num? metricValue}) async {
+    // NaN and infinity cannot be encoded as JSON, so such an event would cause
+    // the whole event payload it is part of to be dropped.
+    if (metricValue != null && !metricValue.isFinite) {
+      _logger.warn('track called with a non-finite metric value for event '
+          '"$eventName"; the event was not recorded');
+      return;
+    }
+
     _eventProcessor?.processCustomEvent(CustomEvent(
         key: eventName,
         context: _context,

@@ -736,4 +736,53 @@ void main() {
       expect(tags, isNull);
     });
   });
+
+  group('given a client which records events', () {
+    late LDCommonClient client;
+    late MockEventProcessor mockEventProcessor;
+
+    setUp(() async {
+      mockEventProcessor = MockEventProcessor();
+      client = LDCommonClient(
+        TestConfig('the-sdk-key', AutoEnvAttributes.disabled),
+        CommonPlatform(),
+        LDContextBuilder().kind('user', 'bob').build(),
+        DiagnosticSdkData(name: '', version: ''),
+        dataSourceFactories: (LDCommonConfig config, LDLogger logger,
+            HttpProperties properties) {
+          return {
+            ConnectionMode.streaming: (LDContext context) => TestDataSource(),
+            ConnectionMode.polling: (LDContext context) => TestDataSource(),
+          };
+        },
+        eventProcessorFactory: (
+                {required allAttributesPrivate,
+                required analyticsEventsPath,
+                required client,
+                required diagnosticEventsPath,
+                required diagnosticRecordingInterval,
+                diagnosticsManager,
+                required endpoints,
+                required eventCapacity,
+                required flushInterval,
+                required globalPrivateAttributes,
+                required indexEvents,
+                required logger}) =>
+            mockEventProcessor,
+      );
+      await client.start();
+    });
+
+    test('it tracks a finite metric value', () {
+      client.track('my-event', metricValue: 1.5);
+      expect(mockEventProcessor.customEvents.single.metricValue, 1.5);
+    });
+
+    for (final value in [double.nan, double.infinity, -double.infinity]) {
+      test('it does not track a custom event with metric value $value', () {
+        client.track('my-event', metricValue: value);
+        expect(mockEventProcessor.customEvents, isEmpty);
+      });
+    }
+  });
 }
