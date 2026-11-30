@@ -2,6 +2,13 @@
 
 All notable changes to the LaunchDarkly Common Client will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org).
 
+## [1.18.1](https://github.com/launchdarkly/flutter-client-sdk/compare/launchdarkly_common_client-v1.18.0...launchdarkly_common_client-v1.18.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* Drop track events with a NaN or infinite metric value ([#416](https://github.com/launchdarkly/flutter-client-sdk/issues/416)) ([1fcc0b7](https://github.com/launchdarkly/flutter-client-sdk/commit/1fcc0b7ffccfaec63ec65c2ce222f6259a7b61f6))
+
 ## [1.18.0](https://github.com/launchdarkly/flutter-client-sdk/compare/launchdarkly_common_client-v1.17.0...launchdarkly_common_client-v1.18.0) (2026-11-25)
 
 
