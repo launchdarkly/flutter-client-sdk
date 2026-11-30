@@ -335,7 +335,9 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   }
 
   /// The park delay after [parkCount] unexpected failures, including this one.
+  /// [parkCount] must be at least 1.
   Duration _parkDelay(int parkCount) {
+    assert(parkCount >= 1);
     // The cap is reached long before 2^10, and a larger exponent can overflow.
     final exponent = math.min(parkCount - 1, 10);
     final delay = _parkInitialDelay * (1 << exponent);
