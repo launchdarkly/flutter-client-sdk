@@ -566,9 +566,7 @@ void main() {
       await sub.cancel();
     });
 
-    test(
-        'a goodbye carrying protocolFallbackTTL surfaces as a terminal '
-        'fallback directive with that TTL', () async {
+    test('a goodbye with protocolFallbackTTL carries the directive', () async {
       final sse = makeSse();
       final base = makeBase(sse);
       final emissions = <FDv2SourceResult>[];
@@ -582,7 +580,7 @@ void main() {
       await done.future;
 
       final status = emissions.single as StatusResult;
-      expect(status.state, SourceState.terminalError);
+      expect(status.state, SourceState.goodbye);
       expect(status.fdv1Fallback, isTrue);
       // The TTL is passed through as the server gave it.
       expect(status.fdv1FallbackTtl, Duration.zero);
@@ -607,9 +605,7 @@ void main() {
       expect(status.fdv1Fallback, isFalse);
     });
 
-    test(
-        'a goodbye after a header directive (no payload) surfaces as a '
-        'terminal fallback, carrying the header TTL', () async {
+    test('a goodbye after a header directive carries it', () async {
       final sse = makeSse();
       final base = makeBase(sse);
       final emissions = <FDv2SourceResult>[];
@@ -627,7 +623,7 @@ void main() {
       await done.future;
 
       final status = emissions.single as StatusResult;
-      expect(status.state, SourceState.terminalError);
+      expect(status.state, SourceState.goodbye);
       expect(status.fdv1Fallback, isTrue,
           reason: 'the header directive must not be dropped on goodbye');
       expect(status.fdv1FallbackTtl, const Duration(seconds: 45));
@@ -675,14 +671,11 @@ void main() {
       expect(sse.isClosed, isTrue);
     });
 
-    test(
-        'a directive on an error response is terminal with the fallback TTL, '
-        'even when the status is recoverable', () async {
+    test('a directive on a recoverable error is interrupted', () async {
       final sse = makeSse();
       final base = makeBase(sse);
       final emissions = <FDv2SourceResult>[];
-      final done = Completer<void>();
-      base.results.listen(emissions.add, onDone: done.complete);
+      final sub = base.results.listen(emissions.add);
       await Future<void>.delayed(Duration.zero);
 
       sse.emitError(
@@ -693,14 +686,33 @@ void main() {
                 'x-ld-fd-fallback-ttl': '120',
               },
               recoverable: true));
+      await Future<void>.delayed(Duration.zero);
+
+      final status = emissions.single as StatusResult;
+      expect(status.state, SourceState.interrupted);
+      expect(status.fdv1Fallback, isTrue);
+      expect(status.fdv1FallbackTtl, const Duration(seconds: 120));
+
+      await sub.cancel();
+    });
+
+    test('a directive on an unrecoverable error is terminal', () async {
+      final sse = makeSse();
+      final base = makeBase(sse);
+      final emissions = <FDv2SourceResult>[];
+      final done = Completer<void>();
+      base.results.listen(emissions.add, onDone: done.complete);
+      await Future<void>.delayed(Duration.zero);
+
+      sse.emitError(
+          error: SseHttpError(401, const {'x-ld-fd-fallback': 'true'},
+              recoverable: false));
       await done.future;
 
       final status = emissions.single as StatusResult;
       expect(status.state, SourceState.terminalError);
       expect(status.fdv1Fallback, isTrue);
-      expect(status.fdv1FallbackTtl, const Duration(seconds: 120));
-      expect(sse.isClosed, isTrue,
-          reason: 'falling back stops the connection regardless of retry');
+      expect(sse.isClosed, isTrue);
     });
   });
 

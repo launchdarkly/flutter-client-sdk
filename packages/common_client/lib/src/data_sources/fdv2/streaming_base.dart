@@ -45,9 +45,9 @@ import 'source_result.dart';
 /// and a `goodbye` event's `protocolFallbackTTL` (the in-band signal for
 /// transports that cannot read response headers). On a successful
 /// connection the directive is emitted with the basis change set so the
-/// payload is applied before the SDK falls back; otherwise it produces a
-/// terminal-error result. Either way the result carries `fdv1Fallback:
-/// true` and the fallback TTL.
+/// payload is applied before the SDK falls back; otherwise it is emitted
+/// with the result for the error or the goodbye. Either way the result
+/// carries `fdv1Fallback: true` and the fallback TTL.
 ///
 /// Lifecycle: a single-subscription stream. [results] starts the SSE
 /// connection on subscribe. [close] stops the source, emits a shutdown
@@ -291,21 +291,14 @@ final class FDv2StreamingBase {
         // A goodbye can carry a fallback directive: in-band via its
         // protocol-fallback TTL, or from this connection's
         // x-ld-fd-fallback header (pending from open, if no payload has
-        // consumed it yet). The orchestrator's goodbye path recycles
-        // without consulting the directive, so surface it as a terminal
-        // fallback result -- otherwise a header-only directive followed by
-        // a goodbye would loop on reconnect instead of falling back.
-        final hasDirective =
-            protocolFallbackTtl != null || _pendingDirective != null;
+        // consumed it yet).
         _terminate(
-            finalResult: hasDirective
-                ? FDv2SourceResults.terminalError(
-                    message: 'Server requested FDv1 fallback (goodbye)',
-                    fdv1Fallback: true,
-                    fdv1FallbackTtl:
-                        protocolFallbackTtl ?? _pendingDirective?.ttl,
-                  )
-                : FDv2SourceResults.goodbyeResult(message: reason));
+            finalResult: FDv2SourceResults.goodbyeResult(
+          message: reason,
+          fdv1Fallback:
+              protocolFallbackTtl != null || _pendingDirective != null,
+          fdv1FallbackTtl: protocolFallbackTtl ?? _pendingDirective?.ttl,
+        ));
       case ActionServerError(:final reason):
         _emit(FDv2SourceResults.interrupted(message: reason));
       case ActionError(:final message):
@@ -364,38 +357,30 @@ final class FDv2StreamingBase {
 
     if (err is SseHttpError) {
       final message = 'Streaming request failed with status ${err.statusCode}';
-
-      // A fallback directive on the response takes precedence over the
-      // status: tear down this connection (which stops any retry the
-      // client scheduled) and route to the fallback tier.
-      if (readFallbackDirective(err.headers) case final directive?) {
-        _logger.warn('$message; server requested FDv1 fallback');
-        _terminate(
-            finalResult: FDv2SourceResults.terminalError(
-          message: message,
-          statusCode: err.statusCode,
-          fdv1Fallback: true,
-          fdv1FallbackTtl: directive.ttl,
-        ));
-        return;
-      }
+      // The response can also carry a fallback directive.
+      final directive = readFallbackDirective(err.headers);
 
       if (err.recoverable) {
         // The client retries on its own (and logs the error); surface the
         // disruption as interrupted and stay connected to it.
         _emit(FDv2SourceResults.interrupted(
-            message: message, statusCode: err.statusCode));
+          message: message,
+          statusCode: err.statusCode,
+          fdv1Fallback: directive != null,
+          fdv1FallbackTtl: directive?.ttl,
+        ));
         return;
       }
 
-      // Not recoverable and no directive: the client has stopped, so this
-      // source cannot recover. Surface a terminal error so the orchestrator
-      // moves on.
+      // Not recoverable: the client has stopped, so this source cannot
+      // recover. Surface a terminal error so the orchestrator moves on.
       _logger.warn('$message; giving up');
       _terminate(
           finalResult: FDv2SourceResults.terminalError(
         message: message,
         statusCode: err.statusCode,
+        fdv1Fallback: directive != null,
+        fdv1FallbackTtl: directive?.ttl,
       ));
       return;
     }

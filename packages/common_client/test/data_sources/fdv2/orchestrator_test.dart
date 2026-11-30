@@ -1236,9 +1236,12 @@ void main() {
         final fdv1 = <FakeSynchronizer>[];
         final harness = startHarness(async, [fdv2], fdv1: fdv1);
 
-        // A terminal error that carries the directive also parks FDv2.
+        // A 401 that carries the directive also parks FDv2.
         fdv2.single.controller.add(FDv2SourceResults.terminalError(
-            message: 'fall back', fdv1Fallback: true, fdv1FallbackTtl: ttl));
+            message: 'denied',
+            statusCode: 401,
+            fdv1Fallback: true,
+            fdv1FallbackTtl: ttl));
         async.elapse(ttl);
         // The fallback ended, so FDv1 stopped.
         expect(fdv1.single.closed, isTrue);
@@ -1247,6 +1250,23 @@ void main() {
         // Wait out the longest park delay.
         async.elapse(const Duration(minutes: 5) - ttl);
         // FDv2 starts again when its park ends.
+        expect(fdv2, hasLength(2));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('a goodbye with a directive does not park FDv2', () {
+      fakeAsync((async) {
+        final fdv2 = <FakeSynchronizer>[];
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [fdv2], fdv1: fdv1);
+
+        fdv2.single.controller.add(FDv2SourceResults.goodbyeResult(
+            message: 'fall back', fdv1Fallback: true, fdv1FallbackTtl: ttl));
+        async.elapse(ttl);
+
+        // FDv2 starts again as soon as the TTL ends.
         expect(fdv2, hasLength(2));
 
         harness.orchestrator.stop();

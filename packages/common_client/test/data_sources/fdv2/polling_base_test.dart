@@ -390,9 +390,7 @@ void main() {
       expect((result as StatusResult).state, equals(SourceState.goodbye));
     });
 
-    test(
-        'a goodbye carrying protocolFallbackTTL becomes a terminal fallback '
-        'directive (no fallback header needed)', () async {
+    test('a goodbye with protocolFallbackTTL carries the directive', () async {
       final body = jsonEncode({
         'events': [
           {
@@ -408,14 +406,12 @@ void main() {
       final base = makePollingBase(mock);
       final result = await base.pollOnce();
 
-      expect((result as StatusResult).state, equals(SourceState.terminalError));
+      expect((result as StatusResult).state, equals(SourceState.goodbye));
       expect(result.fdv1Fallback, isTrue);
       expect(result.fdv1FallbackTtl, equals(const Duration(seconds: 90)));
     });
 
-    test(
-        'a goodbye with the fallback header becomes a terminal fallback '
-        'directive', () async {
+    test('a goodbye with the fallback header carries the directive', () async {
       final body = jsonEncode({
         'events': [
           {
@@ -431,7 +427,7 @@ void main() {
       final base = makePollingBase(mock);
       final result = await base.pollOnce();
 
-      expect((result as StatusResult).state, equals(SourceState.terminalError));
+      expect((result as StatusResult).state, equals(SourceState.goodbye));
       expect(result.fdv1Fallback, isTrue);
     });
 

@@ -158,18 +158,12 @@ final class FDv2PollingBase {
             );
           case ActionGoodbye(:final reason, :final protocolFallbackTtl):
             // A goodbye can itself carry a fallback directive: in-band via
-            // protocolFallbackTtl, or via the response header. The
-            // orchestrator's goodbye path recycles without consulting the
-            // directive, so surface it as a terminal fallback result (as the
-            // streaming source does) rather than an ordinary goodbye.
-            if (protocolFallbackTtl != null || fdv1Fallback) {
-              return FDv2SourceResults.terminalError(
-                message: reason,
-                fdv1Fallback: true,
-                fdv1FallbackTtl: protocolFallbackTtl ?? fdv1FallbackTtl,
-              );
-            }
-            return FDv2SourceResults.goodbyeResult(message: reason);
+            // protocolFallbackTtl, or via the response header.
+            return FDv2SourceResults.goodbyeResult(
+              message: reason,
+              fdv1Fallback: protocolFallbackTtl != null || fdv1Fallback,
+              fdv1FallbackTtl: protocolFallbackTtl ?? fdv1FallbackTtl,
+            );
           case ActionServerError(:final reason):
             return FDv2SourceResults.interrupted(
               message: reason,
