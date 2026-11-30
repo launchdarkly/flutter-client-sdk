@@ -7,7 +7,6 @@ import '../../config/data_system_config.dart';
 import '../../config/service_endpoints.dart';
 import '../../fdv2_connection_mode.dart';
 import '../data_source_manager.dart';
-import '../data_source_status_manager.dart';
 import '../streaming_client.dart';
 import 'built_in_modes.dart';
 import 'cache_initializer.dart';
@@ -38,7 +37,6 @@ final class FDv2DataSystem {
   final bool _usePost;
   final bool _streamingPostSupported;
   final Duration _defaultPollingInterval;
-  final DataSourceStatusManager _statusManager;
   final Map<ConnectionModeId, ModeDefinition> _connectionModeOverrides;
   final CachedFlagsReader _cachedFlagsReader;
   final SseClientFactory _sseClientFactory;
@@ -58,7 +56,6 @@ final class FDv2DataSystem {
     required ServiceEndpoints serviceEndpoints,
     required bool withReasons,
     required Duration defaultPollingInterval,
-    required DataSourceStatusManager statusManager,
     required CachedFlagsReader cachedFlagsReader,
     // Creates the SSE client. When it is null, the data system uses the
     // default client for the platform. Tests inject a fake.
@@ -76,7 +73,6 @@ final class FDv2DataSystem {
         _streamingPostSupported = streamingPostSupported ??
             streamingCustomMethodSupported(eventSource: eventSource),
         _defaultPollingInterval = defaultPollingInterval,
-        _statusManager = statusManager,
         _cachedFlagsReader = cachedFlagsReader,
         _sseClientFactory = eventSource ?? SSEClient.new,
         _httpClientFactory = httpClientFactory,
@@ -205,7 +201,6 @@ final class FDv2DataSystem {
         synchronizerSlots: synchronizerSlots,
         selectorGetter: () => _selector,
         selectorUpdater: (selector) => _selector = selector,
-        statusManager: _statusManager,
         logger: _logger,
       );
     };

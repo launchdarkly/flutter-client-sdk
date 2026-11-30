@@ -7,7 +7,6 @@ import 'dart:collection';
 import 'package:launchdarkly_common_client/launchdarkly_common_client.dart';
 import 'package:launchdarkly_common_client/src/config/data_source_config.dart';
 import 'package:launchdarkly_common_client/src/data_sources/data_source.dart';
-import 'package:launchdarkly_common_client/src/data_sources/data_source_status_manager.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/data_system.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/entry_factories.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/selector.dart';
@@ -115,7 +114,6 @@ void main() {
           serviceEndpoints: ServiceEndpoints(),
           withReasons: false,
           defaultPollingInterval: const Duration(seconds: 300),
-          statusManager: DataSourceStatusManager(),
           cachedFlagsReader: (_) async => null,
           eventSource: eventSource,
         );

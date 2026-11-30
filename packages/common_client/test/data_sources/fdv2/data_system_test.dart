@@ -1,7 +1,6 @@
 import 'package:launchdarkly_common_client/src/config/data_system_config.dart';
 import 'package:launchdarkly_common_client/src/config/service_endpoints.dart';
 import 'package:launchdarkly_common_client/src/data_sources/data_source.dart';
-import 'package:launchdarkly_common_client/src/data_sources/data_source_status_manager.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/built_in_modes.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/data_system.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/mode_definition.dart';
@@ -29,7 +28,6 @@ FDv2DataSystem makeDataSystem({
       serviceEndpoints: ServiceEndpoints(),
       withReasons: false,
       defaultPollingInterval: const Duration(seconds: 300),
-      statusManager: DataSourceStatusManager(),
       cachedFlagsReader: (_) async => null,
       streamingPostSupported: streamingPostSupported,
       eventSource: eventSource,

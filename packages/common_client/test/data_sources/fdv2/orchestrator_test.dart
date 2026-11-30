@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:launchdarkly_common_client/src/data_sources/data_source.dart';
-import 'package:launchdarkly_common_client/src/data_sources/data_source_status_manager.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/entry_factories.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/flag_eval_mapper.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/orchestrator.dart';
@@ -94,7 +93,6 @@ ChangeSetResult changeSet({
 final class Harness {
   final List<DataSourceEvent> events = [];
   final List<Selector> selectorUpdates = [];
-  final DataSourceStatusManager statusManager = DataSourceStatusManager();
   Selector selector = Selector.empty;
   late final FDv2DataSourceOrchestrator orchestrator;
   late final StreamSubscription<DataSourceEvent> subscription;
@@ -114,7 +112,6 @@ final class Harness {
         selector = updated;
         selectorUpdates.add(updated);
       },
-      statusManager: statusManager,
       logger: LDLogger(level: LDLogLevel.none),
       fallbackTimeout: fallbackTimeout,
       recoveryTimeout: recoveryTimeout,
@@ -667,7 +664,6 @@ void main() {
       ],
       selectorGetter: () => Selector.empty,
       selectorUpdater: (_) {},
-      statusManager: DataSourceStatusManager(),
       logger: LDLogger(level: LDLogLevel.none),
     );
     final subscription = orchestrator.events.listen((_) {});
@@ -724,7 +720,8 @@ void main() {
         // The synchronizer has started again.
         expect(synchronizers, hasLength(2));
         // The data system did not shut down, so a pending identify waits.
-        expect(harness.events.whereType<StatusEvent>(), isEmpty);
+        expect(harness.events.whereType<StatusEvent>().where((e) => e.shutdown),
+            isEmpty);
 
         harness.orchestrator.stop();
       });
@@ -786,10 +783,10 @@ void main() {
         synchronizers.single.controller
             .add(FDv2SourceResults.shutdown(message: 'gone'));
         async.flushMicrotasks();
-        // The failure is reported as an error.
-        expect(harness.statusManager.status.lastError, isNotNull);
+        // The failure is reported as an error status.
+        final status = harness.events.whereType<StatusEvent>().single;
         // The data system did not shut down, so a pending identify waits.
-        expect(harness.events.whereType<StatusEvent>(), isEmpty);
+        expect(status.shutdown, isFalse);
         // Wait out the longest park delay.
         async.elapse(const Duration(minutes: 5));
         // The synchronizer has started again.
@@ -834,14 +831,32 @@ void main() {
         harness.orchestrator.start();
         async.flushMicrotasks();
 
-        // The failure is reported as an error.
-        expect(harness.statusManager.status.lastError, isNotNull);
+        // The failure is reported as an error status.
+        final status = harness.events.whereType<StatusEvent>().single;
         // The data system did not shut down, so a pending identify waits.
-        expect(harness.events.whereType<StatusEvent>(), isEmpty);
+        expect(status.shutdown, isFalse);
         // Wait out the longest failover delay.
         async.elapse(const Duration(seconds: 1));
         // The next synchronizer has started.
         expect(second, hasLength(1));
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test('an error after a change set is reported after the change set', () {
+      fakeAsync((async) {
+        final synchronizers = <FakeSynchronizer>[];
+        final harness = startHarness(async, [synchronizers]);
+
+        synchronizers.single.controller.add(changeSet());
+        synchronizers.single.controller.add(terminalError);
+        async.flushMicrotasks();
+
+        final payload = harness.events.indexWhere((e) => e is PayloadEvent);
+        final status = harness.events.indexWhere((e) => e is StatusEvent);
+        // The error follows the payload, so the payload cannot overwrite it.
+        expect(status, greaterThan(payload));
 
         harness.orchestrator.stop();
       });

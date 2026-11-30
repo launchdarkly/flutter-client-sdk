@@ -6,7 +6,6 @@ import 'package:launchdarkly_dart_common/launchdarkly_dart_common.dart'
 
 import '../data_source.dart';
 import '../data_source_status.dart';
-import '../data_source_status_manager.dart';
 import 'entry_factories.dart';
 import 'payload.dart';
 import 'selector.dart';
@@ -59,11 +58,9 @@ enum _SynchronizerOutcome {
 /// drives the synchronizer tier with fallback and recovery transitions.
 /// Implements the existing [DataSource] interface so the
 /// DataSourceManager pipeline consumes it unchanged: change sets are
-/// emitted as [PayloadEvent]s, and a [StatusEvent] with `shutdown: true`
-/// is emitted only when the data system halts without having delivered
-/// data. Transient interruptions are reported directly through the
-/// [DataSourceStatusManager], matching the FDv1 streaming source's
-/// behavior of not failing an in-flight identify for recoverable errors.
+/// emitted as [PayloadEvent]s, and failures as [StatusEvent]s. A
+/// [StatusEvent] has `shutdown: true` only when the data system halts
+/// without having delivered data.
 final class FDv2DataSourceOrchestrator implements DataSource {
   /// Base of the park delay that follows an unexpected failure.
   static const Duration _parkInitialDelay = Duration(minutes: 5);
@@ -80,7 +77,6 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   final List<InitializerFactory> _initializerFactories;
   final List<SynchronizerSlot> _synchronizerSlots;
   final SelectorUpdater _selectorUpdater;
-  final DataSourceStatusManager _statusManager;
   final Duration _fallbackTimeout;
   final Duration _recoveryTimeout;
   final Duration _recycleDelay;
@@ -121,7 +117,6 @@ final class FDv2DataSourceOrchestrator implements DataSource {
     required List<SynchronizerSlot> synchronizerSlots,
     required SelectorGetter selectorGetter,
     required SelectorUpdater selectorUpdater,
-    required DataSourceStatusManager statusManager,
     required LDLogger logger,
     Duration fallbackTimeout = defaultFallbackTimeout,
     Duration recoveryTimeout = defaultRecoveryTimeout,
@@ -131,7 +126,6 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   })  : _initializerFactories = initializerFactories,
         _synchronizerSlots = synchronizerSlots,
         _selectorUpdater = selectorUpdater,
-        _statusManager = statusManager,
         _fallbackTimeout = fallbackTimeout,
         _recoveryTimeout = recoveryTimeout,
         _recycleDelay = recycleDelay,
@@ -226,30 +220,33 @@ final class FDv2DataSourceOrchestrator implements DataSource {
 
   /// Reports an unexpected failure of a synchronizer.
   void _reportError(String message) {
-    _failed = true;
-    _statusManager.setErrorByKind(ErrorKind.unknown, message);
+    _reportStatus(StatusEvent(ErrorKind.unknown, null, message));
   }
 
   /// Reports that the data source is interrupted with no new error. Keeps
   /// the error from the last status if it was a failure, and otherwise
   /// reports a generic one.
   void _reportInterrupted() {
-    if (_failed || _closed || _controller.isClosed) return;
-    _failed = true;
-    // Send an event, not a direct status call. DataSourceManager handles
-    // events in order, so an earlier payload cannot overwrite it with valid.
-    _controller
-        .add(StatusEvent(ErrorKind.unknown, null, 'Data source interrupted'));
+    if (_failed) return;
+    _reportStatus(
+        StatusEvent(ErrorKind.unknown, null, 'Data source interrupted'));
   }
 
   void _reportTransientError(StatusResult result) {
-    _failed = true;
     final message = result.message ?? 'FDv2 data source reported an error';
-    if (result.statusCode case final statusCode?) {
-      _statusManager.setErrorResponse(statusCode, message);
-    } else {
-      _statusManager.setErrorByKind(ErrorKind.networkError, message);
-    }
+    _reportStatus(switch (result.statusCode) {
+      final statusCode? =>
+        StatusEvent(ErrorKind.errorResponse, statusCode, message),
+      null => StatusEvent(ErrorKind.networkError, null, message),
+    });
+  }
+
+  /// Reports a failure status.
+  void _reportStatus(StatusEvent event) {
+    if (_closed || _controller.isClosed) return;
+    _failed = true;
+    // DataSourceManager applies this after any payload emitted before it.
+    _controller.add(event);
   }
 
   /// Halts the data system. Emits a shutdown status event so a pending
