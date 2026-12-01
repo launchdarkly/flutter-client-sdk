@@ -1363,7 +1363,7 @@ void main() {
       });
     });
 
-    test('with no FDv2 synchronizer, the fallback end does not halt', () {
+    test('with no FDv2 synchronizer, the end of the fallback is idle', () {
       fakeAsync((async) {
         final fdv1 = <FakeSynchronizer>[];
         final harness = startHarness(async, [],
@@ -1372,13 +1372,14 @@ void main() {
               initializerFactory(directive),
             ]);
 
-        // The FDv1 fallback synchronizer runs.
-        expect(fdv1, hasLength(1));
+        fdv1.single.controller.add(changeSet());
         // Run well past the end of the fallback.
         async.elapse(const Duration(hours: 2));
-        // The data system did not shut down, so a pending identify waits.
-        expect(harness.events.whereType<StatusEvent>().where((e) => e.shutdown),
-            isEmpty);
+
+        // FDv1 stopped when the fallback ended.
+        expect(fdv1.single.closed, isTrue);
+        // No status reports the data source as interrupted or shut down.
+        expect(harness.events.whereType<StatusEvent>(), isEmpty);
 
         harness.orchestrator.stop();
       });

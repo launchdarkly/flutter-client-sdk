@@ -292,10 +292,6 @@ final class SourceManager {
   bool get hasFdv1FallbackConfigured =>
       _synchronizerSlots.any((slot) => slot.isFdv1Fallback);
 
-  /// True if any synchronizer slot is not the FDv1 fallback.
-  bool get hasFdv2Synchronizers =>
-      _synchronizerSlots.any((slot) => !slot.isFdv1Fallback);
-
   /// True when the active synchronizer is the FDv1 fallback. Reads the scan
   /// cursor, so it is only meaningful while the cursor identifies the active
   /// slot (see the class contract). Used to ignore a repeat fallback

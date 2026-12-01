@@ -441,18 +441,6 @@ final class FDv2DataSourceOrchestrator implements DataSource {
       return;
     }
 
-    // No synchronizer can ever run, so the data system ends here.
-    if (!_sourceManager.hasFdv2Synchronizers &&
-        _sourceManager.availableSynchronizerCount == 0) {
-      if (!_emittedPayload) {
-        _halt('All FDv2 data sources exhausted without receiving data');
-      } else if (_synchronizerSlots.isNotEmpty) {
-        _logger.warn('No available FDv2 synchronizer remains; the SDK '
-            'will not receive further updates.');
-      }
-      return;
-    }
-
     Synchronizer? synchronizer;
     var recycleCurrent = false;
 
@@ -475,8 +463,16 @@ final class FDv2DataSourceOrchestrator implements DataSource {
         synchronizer = await _startNextSynchronizer();
       }
 
-      // The orchestrator stopped.
-      if (synchronizer == null) return;
+      if (synchronizer == null) {
+        if (_closed) return;
+        if (!_emittedPayload) {
+          _halt('All FDv2 data sources exhausted without receiving data');
+        } else if (_synchronizerSlots.isNotEmpty) {
+          _logger.warn('No available FDv2 synchronizer remains; the SDK '
+              'will not receive further updates.');
+        }
+        return;
+      }
 
       final outcome = await _runSynchronizer(synchronizer);
       switch (outcome) {
@@ -517,21 +513,14 @@ final class FDv2DataSourceOrchestrator implements DataSource {
       final unparkTime = _sourceManager.earliestUnparkTime;
       final wakeTime =
           _earliest([unparkTime, _sourceManager.fdv1FallbackEndTime]);
-      final Duration wait;
-      if (wakeTime == null) {
-        // The FDv1 fallback ended, and no FDv2 synchronizer is configured.
-        wait = _parkInitialDelay;
-        _logger.error('No synchronizer can be started; checking again in '
-            '${wait.inSeconds}s.');
+      if (wakeTime == null) return null;
+      final wait = wakeTime.difference(_now());
+      if (unparkTime == null) {
+        _logger.warn('No synchronizer is available until the FDv1 fallback '
+            'ends in ${wait.inSeconds}s.');
       } else {
-        wait = wakeTime.difference(_now());
-        if (unparkTime == null) {
-          _logger.warn('No synchronizer is available until the FDv1 fallback '
-              'ends in ${wait.inSeconds}s.');
-        } else {
-          _logger.warn('All synchronizers are backing off for at least '
-              '${wait.inSeconds}s.');
-        }
+        _logger.warn('All synchronizers are backing off for at least '
+            '${wait.inSeconds}s.');
       }
       // No synchronizer is running until the wait ends.
       _reportInterrupted();
