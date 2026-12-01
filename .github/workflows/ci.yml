@@ -74,6 +74,8 @@ jobs:
         with:
           test_service_port: 8080
           token: ${{ secrets.GITHUB_TOKEN }}
+          version: 'v2'
+          branch: 'v2'
           enable_persistence_tests: false
           extra_params: '-status-timeout 100 --skip-from=./apps/flutter_web_contract_test_service/testharness-suppressions.txt'
 
