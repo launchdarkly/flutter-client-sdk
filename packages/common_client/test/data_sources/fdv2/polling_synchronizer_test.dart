@@ -257,6 +257,69 @@ void main() {
     sync.close();
   });
 
+  test('two successful polls in a row meet the reset threshold', () async {
+    // Three polls in a row succeed.
+    final poll = ScriptedPoll([_changeSet(), _changeSet(), _changeSet()]);
+    final timerFactory = FakeTimerFactory();
+    final sync = FDv2PollingSynchronizer(
+      poll: poll.call,
+      selectorGetter: () => Selector.empty,
+      interval: interval,
+      logger: logger,
+      timerFactory: timerFactory.call,
+    );
+
+    final emissions = <FDv2SourceResult>[];
+    final sub = sync.results.listen(emissions.add);
+    await Future<void>.delayed(Duration.zero);
+    // Run the second and third polls.
+    for (var i = 0; i < 2; i++) {
+      timerFactory.fireLatest();
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    // Only the second poll reports that it met the reset threshold.
+    expect(emissions.map((e) => e is ChangeSetResult && e.resetThresholdMet),
+        equals([false, true, false]));
+
+    await sub.cancel();
+    sync.close();
+  });
+
+  test('a failed poll restarts the count toward the reset threshold', () async {
+    // A successful poll, a failed poll, and then two more successful polls.
+    final poll = ScriptedPoll([
+      _changeSet(),
+      FDv2SourceResults.interrupted(message: 'transient'),
+      _changeSet(),
+      _changeSet(),
+    ]);
+    final timerFactory = FakeTimerFactory();
+    final sync = FDv2PollingSynchronizer(
+      poll: poll.call,
+      selectorGetter: () => Selector.empty,
+      interval: interval,
+      logger: logger,
+      timerFactory: timerFactory.call,
+    );
+
+    final emissions = <FDv2SourceResult>[];
+    final sub = sync.results.listen(emissions.add);
+    await Future<void>.delayed(Duration.zero);
+    // Run the remaining three polls.
+    for (var i = 0; i < 3; i++) {
+      timerFactory.fireLatest();
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    // The threshold is met on the second success after the failure.
+    expect(emissions.map((e) => e is ChangeSetResult && e.resetThresholdMet),
+        equals([false, false, false, true]));
+
+    await sub.cancel();
+    sync.close();
+  });
+
   test('close cancels the pending timer and emits shutdown then closes',
       () async {
     final poll = ScriptedPoll([_changeSet()]);

@@ -34,15 +34,20 @@ import 'source_result.dart';
 /// Legacy `ping` events are routed to the injected [PingHandler] (which
 /// performs a one-shot poll) and the result is forwarded to the stream.
 ///
+/// A connection that stays healthy for 60 seconds after its first change set
+/// meets the reset threshold. The source then emits a change set of type
+/// [PayloadType.none] with `resetThresholdMet: true`. An interrupted result
+/// or a new connection restarts the measurement.
+///
 /// The FDv1 fallback directive is detected from three places: the
 /// `x-ld-fd-fallback` header on a successful connection's response, the
 /// same header on any error response ([SseHttpError], recoverable or not),
 /// and a `goodbye` event's `protocolFallbackTTL` (the in-band signal for
 /// transports that cannot read response headers). On a successful
 /// connection the directive is emitted with the basis change set so the
-/// payload is applied before the SDK falls back; otherwise it produces a
-/// terminal-error result. Either way the result carries `fdv1Fallback:
-/// true` and the fallback TTL.
+/// payload is applied before the SDK falls back; otherwise it is emitted
+/// with the result for the error or the goodbye. Either way the result
+/// carries `fdv1Fallback: true` and the fallback TTL.
 ///
 /// Lifecycle: a single-subscription stream. [results] starts the SSE
 /// connection on subscribe. [close] stops the source, emits a shutdown
@@ -55,6 +60,9 @@ import 'source_result.dart';
 /// streaming source and constructing a fresh one, not by reconnecting
 /// an existing one.
 final class FDv2StreamingBase {
+  /// How long a stream must stay healthy to meet the reset threshold.
+  static const Duration _resetThreshold = Duration(seconds: 60);
+
   final SSEClient _sseClient;
   final PingHandler _pingHandler;
   final DateTime Function() _now;
@@ -67,6 +75,10 @@ final class FDv2StreamingBase {
   String? _environmentId;
   bool _pingInFlight = false;
   bool _pingPending = false;
+
+  /// Fires when the current connection meets the reset threshold. Null until
+  /// the connection emits its first change set.
+  Timer? _resetTimer;
 
   /// Set when a successful connection's response carried the FDv1 fallback
   /// directive. The directive is emitted with the next change set, so the
@@ -155,6 +167,7 @@ final class FDv2StreamingBase {
   }
 
   void _tearDownConnection() {
+    _cancelResetTimer();
     _sseSubscription?.cancel();
     _sseSubscription = null;
     // Best-effort close. The SSE client may already be closed if it
@@ -180,6 +193,8 @@ final class FDv2StreamingBase {
     // against this regardless of whether the server respects the
     // protocol's "re-send server-intent on resume" semantic.
     _resetHandler();
+    // The new connection has not emitted a change set yet.
+    _cancelResetTimer();
 
     final headers = event.headers;
     if (headers == null) return;
@@ -276,21 +291,14 @@ final class FDv2StreamingBase {
         // A goodbye can carry a fallback directive: in-band via its
         // protocol-fallback TTL, or from this connection's
         // x-ld-fd-fallback header (pending from open, if no payload has
-        // consumed it yet). The orchestrator's goodbye path recycles
-        // without consulting the directive, so surface it as a terminal
-        // fallback result -- otherwise a header-only directive followed by
-        // a goodbye would loop on reconnect instead of falling back.
-        final hasDirective =
-            protocolFallbackTtl != null || _pendingDirective != null;
+        // consumed it yet).
         _terminate(
-            finalResult: hasDirective
-                ? FDv2SourceResults.terminalError(
-                    message: 'Server requested FDv1 fallback (goodbye)',
-                    fdv1Fallback: true,
-                    fdv1FallbackTtl:
-                        protocolFallbackTtl ?? _pendingDirective?.ttl,
-                  )
-                : FDv2SourceResults.goodbyeResult(message: reason));
+            finalResult: FDv2SourceResults.goodbyeResult(
+          message: reason,
+          fdv1Fallback:
+              protocolFallbackTtl != null || _pendingDirective != null,
+          fdv1FallbackTtl: protocolFallbackTtl ?? _pendingDirective?.ttl,
+        ));
       case ActionServerError(:final reason):
         _emit(FDv2SourceResults.interrupted(message: reason));
       case ActionError(:final message):
@@ -349,38 +357,30 @@ final class FDv2StreamingBase {
 
     if (err is SseHttpError) {
       final message = 'Streaming request failed with status ${err.statusCode}';
-
-      // A fallback directive on the response takes precedence over the
-      // status: tear down this connection (which stops any retry the
-      // client scheduled) and route to the fallback tier.
-      if (readFallbackDirective(err.headers) case final directive?) {
-        _logger.warn('$message; server requested FDv1 fallback');
-        _terminate(
-            finalResult: FDv2SourceResults.terminalError(
-          message: message,
-          statusCode: err.statusCode,
-          fdv1Fallback: true,
-          fdv1FallbackTtl: directive.ttl,
-        ));
-        return;
-      }
+      // The response can also carry a fallback directive.
+      final directive = readFallbackDirective(err.headers);
 
       if (err.recoverable) {
         // The client retries on its own (and logs the error); surface the
         // disruption as interrupted and stay connected to it.
         _emit(FDv2SourceResults.interrupted(
-            message: message, statusCode: err.statusCode));
+          message: message,
+          statusCode: err.statusCode,
+          fdv1Fallback: directive != null,
+          fdv1FallbackTtl: directive?.ttl,
+        ));
         return;
       }
 
-      // Not recoverable and no directive: the client has stopped, so this
-      // source cannot recover. Surface a terminal error so the orchestrator
-      // moves on.
+      // Not recoverable: the client has stopped, so this source cannot
+      // recover. Surface a terminal error so the orchestrator moves on.
       _logger.warn('$message; giving up');
       _terminate(
           finalResult: FDv2SourceResults.terminalError(
         message: message,
         statusCode: err.statusCode,
+        fdv1Fallback: directive != null,
+        fdv1FallbackTtl: directive?.ttl,
       ));
       return;
     }
@@ -419,6 +419,27 @@ final class FDv2StreamingBase {
   void _emit(FDv2SourceResult result) {
     if (_stoppedSignal.isCompleted) return;
     if (_controller.isClosed) return;
+    switch (result) {
+      case ChangeSetResult():
+        _resetTimer ??= Timer(_resetThreshold, _reportResetThresholdMet);
+      case StatusResult(state: SourceState.interrupted):
+        _cancelResetTimer();
+      case StatusResult():
+        break;
+    }
     _controller.add(result);
+  }
+
+  void _cancelResetTimer() {
+    _resetTimer?.cancel();
+    _resetTimer = null;
+  }
+
+  void _reportResetThresholdMet() {
+    _emit(const ChangeSetResult(
+      changeSet: ChangeSet(type: PayloadType.none, updates: {}),
+      persist: false,
+      resetThresholdMet: true,
+    ));
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:http/http.dart' as http;
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/payload.dart';
 import 'package:launchdarkly_common_client/src/data_sources/fdv2/source_result.dart';
@@ -565,9 +566,7 @@ void main() {
       await sub.cancel();
     });
 
-    test(
-        'a goodbye carrying protocolFallbackTTL surfaces as a terminal '
-        'fallback directive with that TTL', () async {
+    test('a goodbye with protocolFallbackTTL carries the directive', () async {
       final sse = makeSse();
       final base = makeBase(sse);
       final emissions = <FDv2SourceResult>[];
@@ -581,9 +580,9 @@ void main() {
       await done.future;
 
       final status = emissions.single as StatusResult;
-      expect(status.state, SourceState.terminalError);
+      expect(status.state, SourceState.goodbye);
       expect(status.fdv1Fallback, isTrue);
-      // A zero TTL means remain on the fallback indefinitely.
+      // The TTL is passed through as the server gave it.
       expect(status.fdv1FallbackTtl, Duration.zero);
       expect(sse.isClosed, isTrue);
     });
@@ -606,9 +605,7 @@ void main() {
       expect(status.fdv1Fallback, isFalse);
     });
 
-    test(
-        'a goodbye after a header directive (no payload) surfaces as a '
-        'terminal fallback, carrying the header TTL', () async {
+    test('a goodbye after a header directive carries it', () async {
       final sse = makeSse();
       final base = makeBase(sse);
       final emissions = <FDv2SourceResult>[];
@@ -626,7 +623,7 @@ void main() {
       await done.future;
 
       final status = emissions.single as StatusResult;
-      expect(status.state, SourceState.terminalError);
+      expect(status.state, SourceState.goodbye);
       expect(status.fdv1Fallback, isTrue,
           reason: 'the header directive must not be dropped on goodbye');
       expect(status.fdv1FallbackTtl, const Duration(seconds: 45));
@@ -674,14 +671,11 @@ void main() {
       expect(sse.isClosed, isTrue);
     });
 
-    test(
-        'a directive on an error response is terminal with the fallback TTL, '
-        'even when the status is recoverable', () async {
+    test('a directive on a recoverable error is interrupted', () async {
       final sse = makeSse();
       final base = makeBase(sse);
       final emissions = <FDv2SourceResult>[];
-      final done = Completer<void>();
-      base.results.listen(emissions.add, onDone: done.complete);
+      final sub = base.results.listen(emissions.add);
       await Future<void>.delayed(Duration.zero);
 
       sse.emitError(
@@ -692,14 +686,33 @@ void main() {
                 'x-ld-fd-fallback-ttl': '120',
               },
               recoverable: true));
+      await Future<void>.delayed(Duration.zero);
+
+      final status = emissions.single as StatusResult;
+      expect(status.state, SourceState.interrupted);
+      expect(status.fdv1Fallback, isTrue);
+      expect(status.fdv1FallbackTtl, const Duration(seconds: 120));
+
+      await sub.cancel();
+    });
+
+    test('a directive on an unrecoverable error is terminal', () async {
+      final sse = makeSse();
+      final base = makeBase(sse);
+      final emissions = <FDv2SourceResult>[];
+      final done = Completer<void>();
+      base.results.listen(emissions.add, onDone: done.complete);
+      await Future<void>.delayed(Duration.zero);
+
+      sse.emitError(
+          error: SseHttpError(401, const {'x-ld-fd-fallback': 'true'},
+              recoverable: false));
       await done.future;
 
       final status = emissions.single as StatusResult;
       expect(status.state, SourceState.terminalError);
       expect(status.fdv1Fallback, isTrue);
-      expect(status.fdv1FallbackTtl, const Duration(seconds: 120));
-      expect(sse.isClosed, isTrue,
-          reason: 'falling back stops the connection regardless of retry');
+      expect(sse.isClosed, isTrue);
     });
   });
 
@@ -856,6 +869,139 @@ void main() {
           equals(SourceState.interrupted));
 
       await sub.cancel();
+    });
+  });
+
+  group('reset threshold', () {
+    const resetThreshold = Duration(seconds: 60);
+
+    test('a healthy stream reports the reset threshold after 60 seconds', () {
+      fakeAsync((async) {
+        final sse = makeSse();
+        final base = makeBase(sse);
+        final emissions = <FDv2SourceResult>[];
+        final sub = base.results.listen(emissions.add);
+
+        emitOpen(sse);
+        emitFullPayload(sse);
+        async.flushMicrotasks();
+        // Stay healthy until just before the reset threshold.
+        async.elapse(resetThreshold - const Duration(milliseconds: 1));
+        // Only the payload has been emitted so far.
+        expect(emissions, hasLength(1));
+        async.elapse(const Duration(milliseconds: 1));
+
+        // A result with no changes reports the reset.
+        expect(emissions, hasLength(2));
+        final reset = emissions.last as ChangeSetResult;
+        expect(reset.resetThresholdMet, isTrue);
+        expect(reset.changeSet.type, PayloadType.none);
+        expect(reset.changeSet.updates, isEmpty);
+
+        sub.cancel();
+      });
+    });
+
+    test('an SSE error cancels the pending reset threshold report', () {
+      fakeAsync((async) {
+        final sse = makeSse();
+        final base = makeBase(sse);
+        final emissions = <FDv2SourceResult>[];
+        final sub = base.results.listen(emissions.add);
+
+        emitOpen(sse);
+        emitFullPayload(sse);
+        async.flushMicrotasks();
+        // The connection drops before the reset threshold.
+        sse.emitError(error: Exception('connection dropped'));
+        async.flushMicrotasks();
+        async.elapse(resetThreshold);
+
+        // No result reports the reset.
+        expect(
+            emissions.any((r) => r is ChangeSetResult && r.resetThresholdMet),
+            isFalse);
+
+        sub.cancel();
+      });
+    });
+
+    test('a reconnect cancels the pending reset threshold report', () {
+      fakeAsync((async) {
+        final sse = makeSse();
+        final base = makeBase(sse);
+        final emissions = <FDv2SourceResult>[];
+        final sub = base.results.listen(emissions.add);
+
+        emitOpen(sse);
+        emitFullPayload(sse);
+        async.flushMicrotasks();
+        // The client opens a new connection, which has delivered no data.
+        emitOpen(sse);
+        async.flushMicrotasks();
+        async.elapse(resetThreshold);
+
+        // No result reports the reset.
+        expect(
+            emissions.any((r) => r is ChangeSetResult && r.resetThresholdMet),
+            isFalse);
+
+        sub.cancel();
+      });
+    });
+
+    test('a change set from a ping poll starts the reset threshold timer', () {
+      fakeAsync((async) {
+        final sse = makeSse();
+        // The poll that a ping triggers succeeds.
+        final base = makeBase(
+          sse,
+          pingHandler: () async => const ChangeSetResult(
+            changeSet: ChangeSet(type: PayloadType.full, updates: {}),
+            persist: true,
+          ),
+        );
+        final emissions = <FDv2SourceResult>[];
+        final sub = base.results.listen(emissions.add);
+
+        emitOpen(sse);
+        emitMessage(sse, 'ping', '');
+        async.flushMicrotasks();
+        async.elapse(resetThreshold);
+
+        // The last result reports the reset.
+        expect((emissions.last as ChangeSetResult).resetThresholdMet, isTrue);
+
+        sub.cancel();
+      });
+    });
+
+    test('a failed ping poll cancels the pending reset threshold report', () {
+      fakeAsync((async) {
+        final sse = makeSse();
+        // The poll that a ping triggers fails.
+        final base = makeBase(
+          sse,
+          pingHandler: () async =>
+              FDv2SourceResults.interrupted(message: 'poll failed'),
+        );
+        final emissions = <FDv2SourceResult>[];
+        final sub = base.results.listen(emissions.add);
+
+        emitOpen(sse);
+        emitFullPayload(sse);
+        async.flushMicrotasks();
+        emitMessage(sse, 'ping', '');
+        async.flushMicrotasks();
+        async.elapse(resetThreshold);
+
+        // No result reports the reset.
+        expect(
+            emissions.any((r) => r is ChangeSetResult && r.resetThresholdMet),
+            isFalse);
+
+        sub.cancel();
+      });
     });
   });
 }

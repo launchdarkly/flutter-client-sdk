@@ -1,7 +1,7 @@
 /// The FDv1 fallback directive parsed from a connection's response
 /// headers. Its presence means the server asked the SDK to fall back;
-/// [ttl] is how long to remain on the fallback before retrying FDv2
-/// (null when the server gave no TTL; [Duration.zero] means indefinitely).
+/// [ttl] is the TTL that the server gave, or null if it gave none that
+/// parses as a whole number of seconds.
 final class FallbackDirective {
   final Duration? ttl;
   const FallbackDirective(this.ttl);

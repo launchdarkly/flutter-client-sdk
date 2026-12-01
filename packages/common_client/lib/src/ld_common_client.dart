@@ -470,7 +470,6 @@ final class LDCommonClient {
           withReasons: _config.dataSourceConfig.evaluationReasons,
           defaultPollingInterval:
               _config.dataSourceConfig.polling.pollingInterval,
-          statusManager: _dataSourceStatusManager,
           cachedFlagsReader: _flagManager.readCached,
           eventSource: _config.eventSource,
         );
