@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../attribute_reference.dart';
 import '../config/service_endpoints.dart';
 import '../ld_logging.dart';
+import '../ld_value.dart';
 import '../network/http_client.dart';
 import '../network/utils.dart';
 import '../serialization/diagnostic_event_serialization.dart';
@@ -98,9 +99,23 @@ final class DefaultEventProcessor implements EventProcessor {
 
   @override
   void processCustomEvent(CustomEvent event) {
+    final data = event.data;
+    if (data != null && _containsNonFiniteNumber(data)) {
+      _logger
+          .warn('Dropping custom event with a non-finite number in its data.');
+      return;
+    }
+
     _enqueue(CustomEventSerialization.toJson(event,
         allAttributesPrivate: _allAttributesPrivate,
         globalPrivateAttributes: _globalPrivateAttributes));
+  }
+
+  static bool _containsNonFiniteNumber(LDValue value) {
+    if (value.type == LDValueType.number) {
+      return !value.doubleValue().isFinite;
+    }
+    return value.values.any(_containsNonFiniteNumber);
   }
 
   @override

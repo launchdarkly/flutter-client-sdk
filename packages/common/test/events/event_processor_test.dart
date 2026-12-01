@@ -155,6 +155,48 @@ void main() {
         inputCustomEvent.creationDate.millisecondsSinceEpoch);
   });
 
+  test('it delivers valid custom events when another has a non-finite number',
+      () async {
+    final requests = <http.Request>[];
+    final innerClient = MockClient((request) async {
+      requests.add(request);
+      return http.Response('', 200);
+    });
+    final (processor, _) = createProcessor(innerClient);
+    final context = LDContextBuilder().kind('user', 'user-key').build();
+
+    processor.processCustomEvent(CustomEvent(
+        key: 'valid',
+        context: context,
+        data: LDValue.ofDynamic({
+          'samples': [42]
+        })));
+    for (final value in [
+      double.nan,
+      double.infinity,
+      double.negativeInfinity
+    ]) {
+      processor.processCustomEvent(CustomEvent(
+          key: 'invalid',
+          context: context,
+          data: LDValue.ofDynamic({
+            'samples': [value]
+          })));
+    }
+
+    await processor.flush();
+
+    expect(requests, hasLength(1));
+    expect(jsonDecode(requests.single.body), [
+      allOf(
+        containsPair('key', 'valid'),
+        containsPair('data', {
+          'samples': [42]
+        }),
+      ),
+    ]);
+  });
+
   test('it can process a tracked eval event', () async {
     final requests = <http.Request>[];
     final innerClient = MockClient((request) async {
