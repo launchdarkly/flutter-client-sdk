@@ -2,6 +2,18 @@
 
 All notable changes to the LaunchDarkly Common Client will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org).
 
+## [1.19.0](https://github.com/launchdarkly/flutter-client-sdk/compare/launchdarkly_common_client-v1.18.1...launchdarkly_common_client-v1.19.0) (2026-12-04)
+
+
+### Features
+
+* Apply RETRY to FDv2 synchronizer orchestration ([#418](https://github.com/launchdarkly/flutter-client-sdk/issues/418)) ([5eb95f5](https://github.com/launchdarkly/flutter-client-sdk/commit/5eb95f5605c9d90df84e4c3e3c80892e877e6c6b))
+
+
+### Bug Fixes
+
+* Send diagnostic events to the diagnostic endpoint on web ([#414](https://github.com/launchdarkly/flutter-client-sdk/issues/414)) ([0fdc2e0](https://github.com/launchdarkly/flutter-client-sdk/commit/0fdc2e000dccd3f69c3096a687854f83b42d1e0c))
+
 ## [1.18.1](https://github.com/launchdarkly/flutter-client-sdk/compare/launchdarkly_common_client-v1.18.0...launchdarkly_common_client-v1.18.1) (2026-11-30)
 
 
