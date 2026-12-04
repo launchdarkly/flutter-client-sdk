@@ -41,6 +41,7 @@ class TestApiImpl extends SdkTestApi {
     'tls:verify-peer',
     'retry-conformance-fdv1-polling',
     'retry-conformance-fdv1-streaming',
+    'retry-conformance-fdv2',
   ];
 
   static const clientUrlPrefix = '/client/';
