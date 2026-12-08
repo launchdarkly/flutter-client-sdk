@@ -63,10 +63,6 @@ final class _BuiltInConnectionMode extends ConnectionModeId {
 /// Providing a [DataSystemConfig] (even an empty one) opts the SDK into
 /// the FDv2 data acquisition protocol. When absent the SDK uses the
 /// FDv1 data sources.
-///
-/// This feature is not stable, and not subject to any backwards
-/// compatibility guarantees or semantic versioning. It is in early
-/// access. If you want access to this feature please join the EAP.
 final class DataSystemConfig {
   /// Overrides for built-in connection modes. A definition given here
   /// replaces the built-in pipeline for that mode; modes not present keep

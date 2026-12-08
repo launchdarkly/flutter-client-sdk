@@ -2,11 +2,6 @@
 /// pipeline of initializers and synchronizers that are active when the SDK
 /// is operating in that mode.
 ///
-/// This type is not stable, and not subject to any backwards compatibility
-/// guarantees or semantic versioning. It is in early access. If you want
-/// access to this feature please join the EAP.
-/// https://launchdarkly.com/docs/sdk/features/data-saving-mode
-///
 /// Not to be confused with the FDv1 [ConnectionMode] enum
 /// (`connection_mode.dart`), which is the public type used by existing
 /// SDK configuration and `setMode` APIs. [FDv2ConnectionMode] is an FDv2

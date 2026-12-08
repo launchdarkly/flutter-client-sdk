@@ -92,8 +92,6 @@ final class LDConfig extends LDCommonConfig {
   /// Plugin support is currently experimental and subject to change.
   ///
   /// [dataSystem] opts the SDK into the FDv2 data acquisition protocol.
-  /// This feature is not stable, and not subject to any backwards
-  /// compatibility guarantees or semantic versioning. It is in early access.
   ///
   /// [eventSource] builds the SSE client that the SDK uses for streaming.
   /// When it is null, the SDK uses the default client for the platform. On
