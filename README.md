@@ -5,7 +5,7 @@
 
 ## LaunchDarkly overview
 
-[LaunchDarkly](https://www.launchdarkly.com) is a feature management platform that serves trillions of feature flags daily to help teams build better software, faster. [Get started](https://docs.launchdarkly.com/home/getting-started) using LaunchDarkly today!
+[LaunchDarkly](https://launchdarkly.com/?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme) is a feature management platform that serves trillions of feature flags daily to help teams build better software, faster. [Get started](https://launchdarkly.com/docs/home/getting-started?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme) using LaunchDarkly today!
 
 [![Twitter Follow](https://img.shields.io/twitter/follow/launchdarkly.svg?style=social&label=Follow&maxAge=2592000)](https://twitter.com/intent/follow?screen_name=launchdarkly)
 
@@ -20,11 +20,11 @@ The underlying API support requirements are determined by the native plugins use
 These include:
 - [shared_preferences](https://pub.dev/packages/shared_preferences): Used for persistent caching for flag payloads and other data.
 - [connectivity_plus](https://pub.dev/packages/connectivity_plus): Used for detecting network status.
-- [package_info_plus]() and [device_info_plus](): Used to for the [automatic environment attributes](https://docs.launchdarkly.com/sdk/features/environment-attributes/?q=environ) feature.
+- [package_info_plus]() and [device_info_plus](): Used to for the [automatic environment attributes](https://launchdarkly.com/docs/sdk/features/environment-attributes?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme) feature.
 
 ## Getting started
 
-Refer to the [SDK documentation](https://docs.launchdarkly.com/sdk/client-side/flutter#getting-started) for instructions on getting started with using the SDK.
+Refer to the [SDK documentation](https://launchdarkly.com/docs/sdk/client-side/flutter?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme#getting-started) for instructions on getting started with using the SDK.
 
 ## Organization
 
@@ -46,7 +46,7 @@ and example applications.
 
 ## Learn more
 
-Read our [documentation](https://docs.launchdarkly.com) for in-depth instructions on configuring and using LaunchDarkly. You can also head straight to the [complete reference guide for this SDK](https://docs.launchdarkly.com/sdk/client-side/flutter) or our [code-generated API documentation](https://launchdarkly.github.io/flutter-client-sdk/).
+Read our [documentation](https://launchdarkly.com/docs/home?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme) for in-depth instructions on configuring and using LaunchDarkly. You can also head straight to the [complete reference guide for this SDK](https://launchdarkly.com/docs/sdk/client-side/flutter?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme) or our [code-generated API documentation](https://launchdarkly.github.io/flutter-client-sdk/).
 
 ## Testing
 
@@ -64,9 +64,9 @@ We encourage pull requests and other contributions from the community. Read our 
   * Turn off a feature that is causing performance problems in production, without needing to re-deploy or even restart the application with a changed configuration file.
   * Grant access to certain features based on end user attributes, like payment plan. (For example, customers on the ‘gold’ plan have access to more features than customers in the ‘silver’ plan).
   * Disable parts of your application to facilitate maintenance, without taking everything offline.
-* LaunchDarkly provides feature flag SDKs for a wide variety of languages and technologies. Read our [SDK documentation](https://docs.launchdarkly.com/sdk) for a complete list.
+* LaunchDarkly provides feature flag SDKs for a wide variety of languages and technologies. Read our [SDK documentation](https://launchdarkly.com/docs/sdk?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme) for a complete list.
 * Explore LaunchDarkly
-  * [launchdarkly.com](https://www.launchdarkly.com/ "LaunchDarkly Main Website") for more information
-  * [docs.launchdarkly.com](https://docs.launchdarkly.com/  "LaunchDarkly Documentation") for our documentation and SDK reference guides
+  * [launchdarkly.com](https://launchdarkly.com/?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme "LaunchDarkly Main Website") for more information
+  * [docs.launchdarkly.com](https://launchdarkly.com/docs/home?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme  "LaunchDarkly Documentation") for our documentation and SDK reference guides
   * [apidocs.launchdarkly.com](https://apidocs.launchdarkly.com/  "LaunchDarkly API Documentation") for our API documentation
-  * [launchdarkly.com/blog](https://launchdarkly.com/blog/  "LaunchDarkly Blog") for the latest product updates
+  * [launchdarkly.com/blog](https://launchdarkly.com/blog/?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_readme  "LaunchDarkly Blog") for the latest product updates

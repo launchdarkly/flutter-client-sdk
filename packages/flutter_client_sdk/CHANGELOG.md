@@ -133,7 +133,7 @@ final config = LDConfig(
 );
 ```
 
-> This feature is not stable, and not subject to any backwards compatibility guarantees or semantic versioning. It is in early access. If you want access to this feature, please join the EAP. See https://launchdarkly.com/docs/sdk/features/data-saving-mode.
+> This feature is not stable, and not subject to any backwards compatibility guarantees or semantic versioning. It is in early access. If you want access to this feature, please join the EAP. See https://launchdarkly.com/docs/sdk/features/runtime-delivery-network?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_changelog.
 
 ## [4.19.0](https://github.com/launchdarkly/flutter-client-sdk/compare/4.18.1...4.19.0) (2026-06-10)
 
@@ -347,7 +347,7 @@ This version of the SDK has been re-written in dart and now supports Android, iO
 
 The previous versions were wrappers which utilized our native Android and iOS SDKs.
 
-A migration guide will be available in our [docs](https://docs.launchdarkly.com/sdk/client-side/flutter).
+A migration guide will be available in our [docs](https://launchdarkly.com/docs/sdk/client-side/flutter?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_changelog).
 
 ### Features
 
@@ -387,14 +387,14 @@ Initial 4.0.0 alpha release. 4.0.0 is a re-write of the SDK using Dart instead o
 
 ## [3.0.0] - 2023-08-25
 ### Added:
-- Added Automatic Mobile Environment Attributes functionality which makes it simpler to target your mobile customers based on application name or version, or on device characteristics including manufacturer, model, operating system, locale, and so on. To learn more, read [Automatic environment attributes](https://docs.launchdarkly.com/sdk/features/environment-attributes).
+- Added Automatic Mobile Environment Attributes functionality which makes it simpler to target your mobile customers based on application name or version, or on device characteristics including manufacturer, model, operating system, locale, and so on. To learn more, read [Automatic environment attributes](https://launchdarkly.com/docs/sdk/features/environment-attributes?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_changelog).
 
 ### Removed:
-- Removed LDUser and related functionality. Use LDContext instead. To learn more, read https://docs.launchdarkly.com/home/contexts.
+- Removed LDUser and related functionality. Use LDContext instead. To learn more, read https://launchdarkly.com/docs/home/flags/contexts?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_changelog.
 
 ## [2.1.0] - 2023-08-17
 ### Changed:
-- Deprecated LDUser and related functionality. Use LDContext instead. To learn more, read about [contexts](https://docs.launchdarkly.com/home/contexts).
+- Deprecated LDUser and related functionality. Use LDContext instead. To learn more, read about [contexts](https://launchdarkly.com/docs/home/flags/contexts?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_changelog).
 
 ## [2.0.3] - 2023-08-09
 ### Fixed:
@@ -411,7 +411,7 @@ Initial 4.0.0 alpha release. 4.0.0 is a re-write of the SDK using Dart instead o
 ## [2.0.0] - 2023-04-26
 The latest version of this SDK supports LaunchDarkly's new custom contexts feature. Contexts are an evolution of a previously-existing concept, "users." Contexts let you create targeting rules for feature flags based on a variety of different information, including attributes pertaining to users, organizations, devices, and more. You can even combine contexts to create "multi-contexts."
 
-For detailed information about this version, please refer to the list below. For information on how to upgrade from the previous version, please read the [migration guide](https://docs.launchdarkly.com/sdk/client-side/flutter/migration-1-to-2).
+For detailed information about this version, please refer to the list below. For information on how to upgrade from the previous version, please read the [migration guide](https://launchdarkly.com/docs/sdk/client-side/flutter/migration-1-to-2?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=flutter_client_sdk&utm_content=flutter_client_sdk_changelog).
 
 ### Added:
 - The type `LDContext` and associated builders which define the new context model.
