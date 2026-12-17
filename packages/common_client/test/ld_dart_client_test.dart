@@ -614,16 +614,16 @@ void main() {
           TestConfig('the-sdk-key', AutoEnvAttributes.disabled),
           CommonPlatform(persistence: MockPersistence()),
           LDContextBuilder().kind('user', 'bob').build(),
-          DiagnosticSdkData(name: '', version: ''), dataSourceFactories:
-              (LDCommonConfig config, LDLogger logger,
-                  HttpProperties properties) {
-        return {
-          ConnectionMode.streaming: (LDContext context) =>
-              TestDataSource(payload: '{"flagA":$flagJson}'),
-          ConnectionMode.polling: (LDContext context) =>
-              TestDataSource(payload: '{"flagA":$flagJson}'),
-        };
-      },
+          DiagnosticSdkData(name: '', version: ''),
+          dataSourceFactories: (LDCommonConfig config, LDLogger logger,
+              HttpProperties properties) {
+            return {
+              ConnectionMode.streaming: (LDContext context) =>
+                  TestDataSource(payload: '{"flagA":$flagJson}'),
+              ConnectionMode.polling: (LDContext context) =>
+                  TestDataSource(payload: '{"flagA":$flagJson}'),
+            };
+          },
           eventProcessorFactory: (
                   {required allAttributesPrivate,
                   required analyticsEventsPath,

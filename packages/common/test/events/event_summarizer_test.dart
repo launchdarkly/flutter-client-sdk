@@ -175,10 +175,10 @@ void main() {
 
     final summaryEvents = summarizer.createEventsAndReset();
 
-    expect(summaryEvents.single.features['flag'],
+    expect(
+        summaryEvents.single.features['flag'],
         FlagSummary(defaultValue: LDValue.ofBool(false), counters: [
-          FlagCounter(
-              value: LDValue.ofBool(false), count: 1, version: 11)
+          FlagCounter(value: LDValue.ofBool(false), count: 1, version: 11)
         ], contextKinds: [
           'user'
         ]));
