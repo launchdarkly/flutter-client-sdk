@@ -606,23 +606,38 @@ void main() {
 
   group('given a flag with no value', () {
     late LDCommonClient client;
+    late MockEventProcessor mockEventProcessor;
 
     Future<void> startWithFlag(String flagJson) async {
+      mockEventProcessor = MockEventProcessor();
       client = LDCommonClient(
-          TestConfig('the-sdk-key', AutoEnvAttributes.disabled,
-              events: EventsConfig(disabled: true)),
+          TestConfig('the-sdk-key', AutoEnvAttributes.disabled),
           CommonPlatform(persistence: MockPersistence()),
           LDContextBuilder().kind('user', 'bob').build(),
-          DiagnosticSdkData(name: '', version: ''), dataSourceFactories:
-              (LDCommonConfig config, LDLogger logger,
-                  HttpProperties properties) {
-        return {
-          ConnectionMode.streaming: (LDContext context) =>
-              TestDataSource(payload: '{"flagA":$flagJson}'),
-          ConnectionMode.polling: (LDContext context) =>
-              TestDataSource(payload: '{"flagA":$flagJson}'),
-        };
-      });
+          DiagnosticSdkData(name: '', version: ''),
+          dataSourceFactories: (LDCommonConfig config, LDLogger logger,
+              HttpProperties properties) {
+            return {
+              ConnectionMode.streaming: (LDContext context) =>
+                  TestDataSource(payload: '{"flagA":$flagJson}'),
+              ConnectionMode.polling: (LDContext context) =>
+                  TestDataSource(payload: '{"flagA":$flagJson}'),
+            };
+          },
+          eventProcessorFactory: (
+                  {required allAttributesPrivate,
+                  required analyticsEventsPath,
+                  required client,
+                  required diagnosticEventsPath,
+                  required diagnosticRecordingInterval,
+                  diagnosticsManager,
+                  required endpoints,
+                  required eventCapacity,
+                  required flushInterval,
+                  required globalPrivateAttributes,
+                  required indexEvents,
+                  required logger}) =>
+              mockEventProcessor);
       await client.start(waitForNetworkResults: true);
     }
 
@@ -657,6 +672,33 @@ void main() {
         expect(detail.value, LDValue.ofString('default'));
         expect(detail.variationIndex, isNull);
         expect(detail.reason, LDEvaluationReason.off());
+      });
+
+      test(
+          'jsonVariation records the default value in the evaluation event '
+          'for $name', () async {
+        await startWithFlag(flagJson);
+        client.jsonVariation('flagA', LDValue.ofString('default'));
+        final event = mockEventProcessor.evalEvents.single;
+        // The event records the value that the application receives. The
+        // variation index and the reason come from the flag.
+        expect(event.evaluationDetail.value, LDValue.ofString('default'));
+        expect(event.evaluationDetail.variationIndex, isNull);
+        expect(event.evaluationDetail.reason, LDEvaluationReason.off());
+        expect(event.defaultValue, LDValue.ofString('default'));
+        expect(event.version, 1);
+        expect(event.withReason, isFalse);
+      });
+
+      test(
+          'jsonVariationDetail records the default value in the evaluation '
+          'event for $name', () async {
+        await startWithFlag(flagJson);
+        client.jsonVariationDetail('flagA', LDValue.ofString('default'));
+        final event = mockEventProcessor.evalEvents.single;
+        expect(event.evaluationDetail.value, LDValue.ofString('default'));
+        expect(event.evaluationDetail.reason, LDEvaluationReason.off());
+        expect(event.withReason, isTrue);
       });
     }
   });

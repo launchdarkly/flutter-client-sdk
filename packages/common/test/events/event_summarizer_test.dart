@@ -156,6 +156,34 @@ void main() {
     expect(summaryEvents2, isEmpty);
   });
 
+  test('counts the default value when the flag has no value', () {
+    // A client SDK sends the caller's default value in the feature event when
+    // a flag has no value. The summary counter must use that value.
+    final event = EvalEvent(
+        flagKey: 'flag',
+        creationDate: DateTime.fromMillisecondsSinceEpoch(1000),
+        defaultValue: LDValue.ofBool(false),
+        evaluationDetail: LDEvaluationDetail(
+            LDValue.ofBool(false), null, LDEvaluationReason.off()),
+        context: context,
+        withReason: false,
+        trackEvent: false,
+        version: 11);
+
+    final summarizer = EventSummarizer();
+    summarizer.summarize(event);
+
+    final summaryEvents = summarizer.createEventsAndReset();
+
+    expect(
+        summaryEvents.single.features['flag'],
+        FlagSummary(defaultValue: LDValue.ofBool(false), counters: [
+          FlagCounter(value: LDValue.ofBool(false), count: 1, version: 11)
+        ], contextKinds: [
+          'user'
+        ]));
+  });
+
   test('generates no event if there is nothing to summarize', () {
     final summarizer = EventSummarizer();
     final summaryEvents = summarizer.createEventsAndReset();
