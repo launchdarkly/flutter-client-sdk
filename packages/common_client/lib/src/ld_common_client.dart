@@ -860,6 +860,13 @@ final class LDCommonClient {
           defaultValue, null, LDEvaluationReason.flagNotFound());
     }
 
+    // A flag can have no value. Then the application gets the default value.
+    // The evaluation event and the summary counter record the same value.
+    if (detail.value.type == LDValueType.nullType) {
+      detail = LDEvaluationDetail(
+          defaultValue, detail.variationIndex, detail.reason);
+    }
+
     _eventProcessor?.processEvalEvent(EvalEvent(
         flagKey: flagKey,
         defaultValue: defaultValue,
@@ -874,12 +881,6 @@ final class LDCommonClient {
             : null,
         version: evalResult?.flag?.flagVersion ?? evalResult?.version));
 
-    // When the flag has no value, the application gets the default value.
-    // The evaluation event keeps the value of the flag.
-    if (detail.value.type == LDValueType.nullType) {
-      return LDEvaluationDetail(
-          defaultValue, detail.variationIndex, detail.reason);
-    }
     return detail;
   }
 
