@@ -2,6 +2,14 @@
 
 All notable changes to the LaunchDarkly Flutter client-side SDK will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org).
 
+## [4.24.2](https://github.com/launchdarkly/flutter-client-sdk/compare/4.24.1...4.24.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **docs:** Remove experimental notices from FDv2 data system APIs ([#429](https://github.com/launchdarkly/flutter-client-sdk/issues/429)) ([62cc9f4](https://github.com/launchdarkly/flutter-client-sdk/commit/62cc9f4a836a575c56aa37fba417efc5ddbcbb8a))
+* Update launchdarkly_common_client to version 1.19.0 ([#435](https://github.com/launchdarkly/flutter-client-sdk/issues/435)) ([eca9b68](https://github.com/launchdarkly/flutter-client-sdk/commit/eca9b68382d64f56f76fa20ff5284fffce8cf0b5))
+
 ## [4.24.1](https://github.com/launchdarkly/flutter-client-sdk/compare/4.24.0...4.24.1) (2026-12-01)
 
 
