@@ -2,6 +2,13 @@
 
 All notable changes to the LaunchDarkly Dart Common will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org).
 
+## [1.8.4](https://github.com/launchdarkly/flutter-client-sdk/compare/launchdarkly_dart_common-v1.8.3...launchdarkly_dart_common-v1.8.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* Record the default value in events when a flag has no value ([#432](https://github.com/launchdarkly/flutter-client-sdk/issues/432)) ([2a2df46](https://github.com/launchdarkly/flutter-client-sdk/commit/2a2df46e1165596c55d9aa1f64d77cf67279a1ae))
+
 ## [1.8.3](https://github.com/launchdarkly/flutter-client-sdk/compare/launchdarkly_dart_common-v1.8.2...launchdarkly_dart_common-v1.8.3) (2026-11-18)
 
 
