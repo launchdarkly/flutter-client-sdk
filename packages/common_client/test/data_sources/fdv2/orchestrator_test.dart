@@ -1363,23 +1363,62 @@ void main() {
       });
     });
 
-    test('with no FDv2 synchronizer, the end of the fallback is idle', () {
+    test(
+        'with no FDv2 synchronizer, an initializer payload directive is '
+        'ignored', () {
       fakeAsync((async) {
         final fdv1 = <FakeSynchronizer>[];
         final harness = startHarness(async, [],
             fdv1: fdv1,
             initializers: [
-              initializerFactory(directive),
+              initializerFactory(changeSet(
+                  selector: const Selector(state: 's', version: 1),
+                  fdv1Fallback: true,
+                  fdv1FallbackTtl: ttl)),
             ]);
-
-        fdv1.single.controller.add(changeSet());
-        // Run well past the end of the fallback.
+        // Run well past the end of any fallback.
         async.elapse(const Duration(hours: 2));
 
-        // FDv1 stopped when the fallback ended.
-        expect(fdv1.single.closed, isTrue);
+        // The payload was applied and signaled ready.
+        expect(harness.events.whereType<PayloadEvent>(), hasLength(1));
+        expect(harness.events.whereType<InitializedEvent>(), hasLength(1));
+        // The FDv1 fallback synchronizer never starts.
+        expect(fdv1, isEmpty);
         // No status reports the data source as interrupted or shut down.
         expect(harness.events.whereType<StatusEvent>(), isEmpty);
+
+        harness.orchestrator.stop();
+      });
+    });
+
+    test(
+        'with no FDv2 synchronizer, an initializer error directive is '
+        'ignored', () {
+      fakeAsync((async) {
+        final fdv1 = <FakeSynchronizer>[];
+        final harness = startHarness(async, [],
+            fdv1: fdv1,
+            initializers: [
+              initializerFactory(FDv2SourceResults.interrupted(
+                  message: 'server error',
+                  statusCode: 500,
+                  fdv1Fallback: true,
+                  fdv1FallbackTtl: ttl)),
+              initializerFactory(
+                  changeSet(selector: const Selector(state: 's', version: 1))),
+            ]);
+        async.elapse(const Duration(hours: 2));
+
+        // The error is reported, and the next initializer runs.
+        expect(
+            harness.events.first,
+            isA<StatusEvent>()
+                .having((e) => e.statusCode, 'statusCode', 500)
+                .having((e) => e.shutdown, 'shutdown', false));
+        expect(harness.events.whereType<PayloadEvent>(), hasLength(1));
+        expect(harness.events.whereType<InitializedEvent>(), hasLength(1));
+        // The FDv1 fallback synchronizer never starts.
+        expect(fdv1, isEmpty);
 
         harness.orchestrator.stop();
       });
