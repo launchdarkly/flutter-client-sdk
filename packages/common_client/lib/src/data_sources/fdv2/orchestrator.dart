@@ -107,6 +107,9 @@ final class FDv2DataSourceOrchestrator implements DataSource {
   /// empty payload is emitted when no data was produced.
   final bool _cacheOnlyDataSystem;
 
+  /// True when at least one synchronizer is not the FDv1 fallback.
+  final bool _hasFdv2Synchronizer;
+
   /// Resolves the outcome of the active synchronizer run. Set while a
   /// synchronizer is running; [restart] and [stop] use it to interrupt
   /// the run.
@@ -133,6 +136,8 @@ final class FDv2DataSourceOrchestrator implements DataSource {
         _cacheOnlyDataSystem = initializerFactories.isNotEmpty &&
             initializerFactories.every((f) => f.isCache) &&
             synchronizerSlots.isEmpty,
+        _hasFdv2Synchronizer =
+            synchronizerSlots.any((slot) => !slot.isFdv1Fallback),
         _now = now ?? _monotonicClock(),
         _random = random ?? math.Random() {
     _sourceManager = SourceManager(
@@ -367,8 +372,14 @@ final class FDv2DataSourceOrchestrator implements DataSource {
       final result = await initializer.run();
       if (_closed) return;
 
-      // The directive takes priority over the rest of the result.
-      if (result.fdv1Fallback) {
+      // The FDv1 fallback replaces the FDv2 synchronizers. Without an FDv2
+      // synchronizer, the directive does not apply, and the result is
+      // handled as if it had no directive.
+      if (result.fdv1Fallback && !_hasFdv2Synchronizer) {
+        _logger.warn('Initializer requested FDv1 fallback, but no FDv2 '
+            'synchronizer is configured; not falling back.');
+      } else if (result.fdv1Fallback) {
+        // The directive takes priority over the rest of the result.
         if (result is ChangeSetResult &&
             result.changeSet.type != PayloadType.none) {
           _emitPayload(result);
