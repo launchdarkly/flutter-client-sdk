@@ -2,6 +2,13 @@
 
 All notable changes to the LaunchDarkly Common Client will be documented in this file. This project adheres to [Semantic Versioning](https://semver.org).
 
+## [1.19.1](https://github.com/launchdarkly/flutter-client-sdk/compare/launchdarkly_common_client-v1.19.0...launchdarkly_common_client-v1.19.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* Don't engage the FDv1 fallback when no FDv2 synchronizer is configured ([#436](https://github.com/launchdarkly/flutter-client-sdk/issues/436)) ([96c7975](https://github.com/launchdarkly/flutter-client-sdk/commit/96c7975758e9e83ba128c34fa47a6ad59325dd14))
+
 ## [1.19.0](https://github.com/launchdarkly/flutter-client-sdk/compare/launchdarkly_common_client-v1.18.1...launchdarkly_common_client-v1.19.0) (2026-12-17)
 
 
