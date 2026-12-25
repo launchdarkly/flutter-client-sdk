@@ -126,7 +126,7 @@ abstract base class Hook {
   /// is called with the data of the previous stage for a series. The input
   /// record should not be modified.
   ///
-  /// Returns data to use when executing the next state of the hook in the
+  /// Returns data to use when executing the next stage of the hook in the
   /// evaluation series. It is recommended to expand the previous input into the
   /// return. This helps ensure your stage remains compatible moving forward as
   /// more stages are added.
@@ -152,7 +152,7 @@ abstract base class Hook {
   /// record should not be modified.
   ///  [detail] The result of the evaluation.
   ///
-  /// Returns data to use when executing the next state of the hook in the
+  /// Returns data to use when executing the next stage of the hook in the
   /// evaluation series. It is recommended to expand the previous input into the
   /// return. This helps ensure your stage remains compatible moving forward as
   /// more stages are added.
@@ -173,13 +173,13 @@ abstract base class Hook {
   /// the operation completes, but after any context modifications are
   /// performed.
   ///
-  /// [hookContext] Contains information about the evaluation being performed.
+  /// [hookContext] Contains information about the identify operation.
   /// [data] A record associated with each stage of hook invocations. Each stage
   /// is called with the data of the previous stage for a series. The input
   /// record should not be modified.
   ///
-  /// Returns data to use when executing the next state of the hook in the
-  /// evaluation series. It is recommended to expand the previous input into the
+  /// Returns data to use when executing the next stage of the hook in the
+  /// identify series. It is recommended to expand the previous input into the
   /// return. This helps ensure your stage remains compatible moving forward as
   /// more stages are added.
   ///
@@ -197,14 +197,14 @@ abstract base class Hook {
   /// This method is called during the execution of the identify process, after
   /// the operation completes.
   ///
-  /// [hookContext] Contains information about the evaluation being performed.
+  /// [hookContext] Contains information about the identify operation.
   /// [data] A record associated with each stage of hook invocations. Each stage
   /// is called with the data of the previous stage for a series. The input
   /// record should not be modified.
   /// [result] The result of the identify operation.
   ///
-  /// Returns data to use when executing the next state of the hook in the
-  /// evaluation series. It is recommended to expand the previous input into the
+  /// Returns data to use when executing the next stage of the hook in the
+  /// identify series. It is recommended to expand the previous input into the
   /// return. This helps ensure your stage remains compatible moving forward as
   /// more stages are added.
   ///

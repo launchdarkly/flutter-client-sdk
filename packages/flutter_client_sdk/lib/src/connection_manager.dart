@@ -148,7 +148,7 @@ final class ConnectionManagerConfig {
 ///
 /// This class does not contain any platform specific code. Instead platform
 /// specific code should be implemented in a [StateDetector]. This is primarily
-/// to facilitate easy of testing.
+/// to facilitate ease of testing.
 final class ConnectionManager {
   final LDLogger _logger;
   final ConnectionManagerConfig _config;
