@@ -42,7 +42,7 @@ jobs:
           sdk: '3.7.2'
 
       - name: Install Flutter
-        uses: subosito/flutter-action@0ca7a949e71ae44c8e688a51c5e7e93b2c87e295 # v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: '3.29.3'
           channel: 'stable'
