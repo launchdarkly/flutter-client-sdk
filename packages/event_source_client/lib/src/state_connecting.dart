@@ -65,10 +65,10 @@ class StateConnecting {
             ErrorUtils.isHttpStatusCodeRecoverable(response.statusCode);
         final error = SseHttpError(response.statusCode, response.headers,
             recoverable: recoverable);
+        // Whether we retry or not, this connection attempt is over: release
+        // the unread response body and the client (a retry uses a new one).
+        _release(response, client);
         if (!svo.autoReconnect) {
-          // Release the unread response body.
-          response.stream.listen(null).cancel().ignore();
-          client.close();
           return () => StateIdle.run(svo, errorCause: error);
         }
         if (!recoverable) {
@@ -90,10 +90,8 @@ class StateConnecting {
           e.key.toLowerCase() == HttpHeaders.contentTypeHeader &&
           e.value.toLowerCase().contains(MimeTypes.textEventStream));
       if (!isEventStream) {
+        _release(response, client);
         if (!svo.autoReconnect) {
-          // Release the unread response body.
-          response.stream.listen(null).cancel().ignore();
-          client.close();
           return () => StateIdle.run(svo,
               errorCause: const SseConnectionError('wrong content type'));
         }
@@ -137,6 +135,12 @@ class StateConnecting {
       // errors are NOT recoverable is far worse!
       return () => StateBackoff.run(svo);
     }
+  }
+
+  /// Releases the unread response body and closes the client.
+  static void _release(http.StreamedResponse response, http.Client client) {
+    response.stream.listen(null).cancel().ignore();
+    client.close();
   }
 
   /// This future will complete when we no longer desire to be connected.  The
