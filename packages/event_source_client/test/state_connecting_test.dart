@@ -176,6 +176,45 @@ void main() {
       expect(client.closed, isTrue);
     });
   }
+  for (final (name, statusCode, headers) in [
+    ('a recoverable error status', 503, TestUtils.defaultHeaders),
+    ('an unrecoverable error status', 401, TestUtils.defaultHeaders),
+    ('a wrong content type', 200, const {'content-type': 'text/html'}),
+  ]) {
+    test('$name releases the response and client when autoReconnect is on',
+        () async {
+      final client = _CancelRecordingClient(statusCode, headers);
+      final errors = StreamController<Event>.broadcast();
+      errors.stream.listen((_) {}, onError: (_) {});
+      final svo = TestUtils.makeMockStateValues(
+          clientFactory: () => client, eventSink: errors);
+
+      // The attempt's client and response are released as it ends.
+      await StateConnecting.run(svo);
+      await Future<void>.delayed(Duration.zero);
+      expect(client.cancelled, isTrue);
+      expect(client.closed, isTrue);
+    });
+  }
+}
+
+/// Responds with a body stream that records whether it was cancelled.
+class _CancelRecordingClient extends BaseClient {
+  final int statusCode;
+  final Map<String, String> headers;
+  var closed = false;
+  var cancelled = false;
+
+  _CancelRecordingClient(this.statusCode, this.headers);
+
+  @override
+  Future<StreamedResponse> send(BaseRequest request) async {
+    final body = StreamController<List<int>>(onCancel: () => cancelled = true);
+    return StreamedResponse(body.stream, statusCode, headers: headers);
+  }
+
+  @override
+  void close() => closed = true;
 }
 
 /// Sends requests with another client and records whether it is closed.
